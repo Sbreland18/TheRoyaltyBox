@@ -1073,6 +1073,7 @@ add_test(NAME lzx_decoder COMMAND LzxDecoderTest)
 # /mods/ loose files (kernel/vfs.h): <mods>\<archive path> wins over the disc; a made-up disc
 # and mods folder in a temporary directory (no game data needed).
 add_executable(VfsModsTest kernel/vfs_mods_test.cpp kernel/vfs.cpp kernel/log.cpp)
+target_compile_definitions(VfsModsTest PRIVATE BK_DISC_ID="host") # vfs.cpp names the default save folder by disc
 target_include_directories(VfsModsTest PRIVATE kernel)
 if(NOT WIN32)
     target_compile_options(VfsModsTest PRIVATE "${BK_HOST_COMPAT}")
