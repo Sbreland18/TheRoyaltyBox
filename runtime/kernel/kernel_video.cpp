@@ -174,6 +174,12 @@ namespace
         {
             if (callback == 0)
                 return;
+            // One graphics interrupt at a time, as on the console: the vblank thread and the
+            // command processor (PM4_INTERRUPT) each call the handler on their own host thread,
+            // and two handlers running at once can lose an acknowledgement (suspected in Sneak
+            // King's intermittent start-up stall, docs/phase2-first-frame.md).
+            static std::mutex interrupt_mutex;
+            std::lock_guard interrupt_lock(interrupt_mutex);
             ctx->r1.u64 = stack_top;
             ctx->r3.u64 = source;
             ctx->r4.u64 = callback_user;
