@@ -186,6 +186,7 @@ namespace Rhi
         Format depth_format = Format::Unknown; // Unknown: no depth-stencil target
         bool depth_test = false, depth_write = false;
         CompareFunc depth_func = CompareFunc::Always;
+        bool depth_clip = true; // false: primitives are not clipped by depth (depth clamped instead)
         bool stencil_test = false;
         StencilFace front, back;
         uint8_t stencil_read_mask = 0xFF, stencil_write_mask = 0xFF;

@@ -81,7 +81,16 @@ float4 xenosPosition(float4 p, float4 scale, float4 offset, uint flags)
     float w = (flags & 4) != 0 ? p.w : rcp(p.w);
     float2 xy = (flags & 1) != 0 ? p.xy * w : p.xy;
     float z = (flags & 2) != 0 ? p.z * w : p.z;
-    return float4(xy * scale.xy + offset.xy * w, z * scale.z + offset.z * w, w);
+    z = z * scale.z + offset.z * w;
+    // Geometry placed on the near or far plane (z == 0 or z == w) a rounding error outside it
+    // is snapped onto it rather than clipped away: Sneak King's movie composite, a far-plane
+    // quad, came out at z = w * (1 + 6e-8) and was clipped by the host, not by the console.
+    const float tolerance = abs(w) * 1e-5;
+    if (w > 0.0 && z < 0.0 && z > -tolerance)
+        z = 0.0;
+    else if (w > 0.0 && z > w && z < w + tolerance)
+        z = w;
+    return float4(xy * scale.xy + offset.xy * w, z, w);
 }
 
 #define XENOS_VS_EPILOGUE(pos) pos = xenosPosition(pos, g_NdcScale, g_NdcOffset, g_VteFlags)

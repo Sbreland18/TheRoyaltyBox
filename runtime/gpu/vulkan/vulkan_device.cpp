@@ -1181,6 +1181,8 @@ namespace
             // The viewport is flipped (SetViewport), so the framebuffer matches D3D's and so does
             // the winding.
             rs.frontFace = desc.front_ccw ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
+            // No depth clipping: depth clamp (it also turns depth clipping off), where the GPU has it.
+            rs.depthClampEnable = !desc.depth_clip && m_depth_clamp ? VK_TRUE : VK_FALSE;
             rs.lineWidth = 1.0f;
             VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
             ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -2610,6 +2612,8 @@ namespace
             VkPhysicalDeviceFeatures2 enable{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
             enable.features.shaderInt64 = VK_TRUE;
             enable.features.independentBlend = VK_TRUE;
+            enable.features.depthClamp = supported.features.depthClamp;
+            m_depth_clamp = supported.features.depthClamp == VK_TRUE;
             enable.pNext = &enable13;
             VkPhysicalDeviceAccelerationStructureFeaturesKHR enable_as{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
             enable_as.accelerationStructure = VK_TRUE;
@@ -5545,6 +5549,7 @@ namespace
         std::shared_ptr<VulkanDevice*> m_self;
 
         bool m_points_logged = false, m_views_full_logged = false;
+        bool m_depth_clamp = false; // VkPhysicalDeviceFeatures::depthClamp enabled (PipelineDesc::depth_clip)
 
         // Ray tracing (milestone 4): acceleration structures, ray queries in compute and pixel
         // shaders, transform feedback for the scene capture, storage images without a format

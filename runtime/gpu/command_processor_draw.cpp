@@ -48,6 +48,7 @@ namespace
         constexpr uint32_t RB_STENCILREFMASK_BF = 0x210C, RB_STENCILREFMASK = 0x210D, RB_ALPHA_REF = 0x210E;
         constexpr uint32_t PA_CL_VPORT_XSCALE = 0x210F; // XSCALE, XOFFSET, YSCALE, YOFFSET, ZSCALE, ZOFFSET
         constexpr uint32_t RB_DEPTHCONTROL = 0x2200, RB_BLENDCONTROL0 = 0x2201, RB_COLORCONTROL = 0x2202;
+        constexpr uint32_t PA_CL_CLIP_CNTL = 0x2204;
         constexpr uint32_t PA_SU_SC_MODE_CNTL = 0x2205, PA_CL_VTE_CNTL = 0x2206, RB_MODECONTROL = 0x2208;
         constexpr uint32_t PA_SU_VTX_CNTL = 0x2302;
         constexpr uint32_t RB_COPY_CONTROL = 0x2318, RB_COPY_DEST_BASE = 0x2319, RB_COPY_DEST_PITCH = 0x231A,
@@ -879,6 +880,22 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     desc.depth_test = (depth_control & 2) != 0;
     desc.depth_write = desc.depth_test && (depth_control & 4) != 0;
     desc.depth_func = Rhi::CompareFunc((depth_control >> 4) & 7);
+    // A draw that tests depth without writing it at exactly the cleared depth: BlitzWare's
+    // full-screen composites sit on the far plane (z_clip == w) of a reversed-Z viewport and
+    // test GREATER against the 0 the band clear left; the console's arithmetic lands them just
+    // above it, the host's exactly on it (Big Bumpin's top band, Sneak King's movies,
+    // docs/phase2-first-frame.md). Such draws accept the tie: GREATER -> GEQUAL, LESS -> LEQUAL.
+    // Draws that write depth keep the strict test (ties there decide which surface wins).
+    if (desc.depth_test && !desc.depth_write)
+    {
+        if (desc.depth_func == Rhi::CompareFunc::Greater)
+            desc.depth_func = Rhi::CompareFunc::GreaterEqual;
+        else if (desc.depth_func == Rhi::CompareFunc::Less)
+            desc.depth_func = Rhi::CompareFunc::LessEqual;
+    }
+    // PA_CL_CLIP_CNTL clip_disable (bit 16): no clipping, so no depth clipping either (the
+    // depth is clamped to the viewport's range instead), as Xenia.
+    desc.depth_clip = (R(PA_CL_CLIP_CNTL) & (1u << 16)) == 0;
     // Stencil (registers.h): backface_enable 7; front stencilfunc 8-10, stencilfail 11-13,
     // stencilzpass 14-16, stencilzfail 17-19; the back-face set at 20-31 in the same order,
     // used only with backface_enable. RB_STENCILREFMASK (0x210D; _BF 0x210C): ref 0-7,
@@ -972,6 +989,7 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     Append(key, desc.depth_test);
     Append(key, desc.depth_write);
     Append(key, desc.depth_func);
+    Append(key, desc.depth_clip);
     Append(key, desc.stencil_test);
     if (desc.stencil_test)
     {

@@ -3751,7 +3751,7 @@ namespace
                                           : desc.cull == Rhi::CullMode::Front ? D3D12_CULL_MODE_FRONT
                                                                               : D3D12_CULL_MODE_BACK;
             pd.RasterizerState.FrontCounterClockwise = desc.front_ccw ? TRUE : FALSE;
-            pd.RasterizerState.DepthClipEnable = TRUE;
+            pd.RasterizerState.DepthClipEnable = desc.depth_clip ? TRUE : FALSE;
             if (desc.depth_format != Rhi::Format::Unknown)
             {
                 pd.DSVFormat = ToDxgi(desc.depth_format);
