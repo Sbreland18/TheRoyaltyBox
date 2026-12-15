@@ -167,6 +167,7 @@ int Runner::Load(int argc, char** argv, const char* runner_name, uint32_t defaul
     std::string game_dir = "source/extracted";
     std::filesystem::path mods_dir; // default: mods\ next to the executable, if it exists
     uint32_t watch = 0;
+    std::string launch_data; // --launch-data FILE: what the previous executable passed (XamLoaderLaunchTitle)
     for (int i = 1; i < argc; i++)
     {
         if (strcmp(argv[i], "--log") == 0 && i + 1 < argc)
@@ -220,9 +221,12 @@ int Runner::Load(int argc, char** argv, const char* runner_name, uint32_t defaul
             LogSetMinSeverity(LogSeverity::TRACE);
         else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc)
             timeout_s = uint32_t(strtoul(argv[++i], nullptr, 10));
+        else if (strcmp(argv[i], "--launch-data") == 0 && i + 1 < argc)
+            launch_data = argv[++i];
         else
             xex = argv[i];
     }
+    Kernel::SetLaunchXexPath(xex);
     g_timeout_ms = timeout_s == 0 ? INFINITE : timeout_s * 1000;
     // Without --log, the title's own log next to the executable (bigbumpin.log,
     // pocketbikeracer.log, sneakking.log), so a run is always identified by its title.
@@ -236,6 +240,8 @@ int Runner::Load(int argc, char** argv, const char* runner_name, uint32_t defaul
         LogOpenFile(log_path.c_str());
 
     LOG_KERNEL(INFO, "%s: %s", runner_name, xex.c_str());
+    if (!launch_data.empty() && !Kernel::LoadLaunchDataFile(launch_data.c_str()))
+        return 1;
     HostOs::InstallCrashHandler(CrashReport);
 
     std::error_code exists_ec;

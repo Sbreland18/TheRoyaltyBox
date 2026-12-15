@@ -3,7 +3,9 @@
 # title's own ppc_config.h / ppc_context.h (PPC_CODE_BASE etc. differ per title), so their
 # targets carry the title's prefix ${BK_T}; third-party libraries are built once (BK_SHARED_DONE).
 # Inputs: BK_T, BK_GAME, BK_GAME_NAME, BK_GAME_TITLE, BK_GAME_CODE, BK_RECOMP_LIBRARY,
-#         BK_DATA_DIR, BK_FIRST_INSTANCE.
+#         BK_DATA_DIR (source/<disc>), BK_DISC, BK_XEX_STEM (default, or CharacterTool for a
+#         disc's second executable), BK_LAUNCH_MAP, BK_FIRST_INSTANCE.
+set(BK_XEX_FILE "${BK_DATA_DIR}/${BK_XEX_STEM}_unpacked.xex")
 
 if(NOT BK_SHARED_DONE)
 add_subdirectory(thirdparty/ffmpeg_build)
@@ -32,10 +34,10 @@ if(BK_GAME_CODE)
     file(GLOB BK_KERNEL_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/kernel/*.cpp")
     add_custom_command(OUTPUT "${BK_IMPORT_TABLE_FILE}"
         COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/gen_import_stubs.py"
-                "${BK_DATA_DIR}/default_unpacked.xex"
+                "${BK_XEX_FILE}"
                 "${PROJECT_SOURCE_DIR}/tools/XenonRecomp/XenonUtils/xbox"
                 "${BK_IMPORT_TABLE_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/kernel"
-        DEPENDS "${BK_DATA_DIR}/default_unpacked.xex" "${PROJECT_SOURCE_DIR}/tools/gen_import_stubs.py"
+        DEPENDS "${BK_XEX_FILE}" "${PROJECT_SOURCE_DIR}/tools/gen_import_stubs.py"
                 ${BK_KERNEL_SOURCES}
         COMMENT "${BK_GAME_TITLE}: generating the import table"
         VERBATIM)
@@ -92,7 +94,8 @@ target_sources(${BK_T}Kernel PRIVATE "${BK_IMPORT_TABLE_FILE}")
 target_compile_definitions(${BK_T}Kernel PRIVATE BK_IMPORT_TABLE="${BK_IMPORT_TABLE_FILE}")
 # The title this instance is built for (window title, log name, save/mod roots): every port target
 # links the kernel, so they all see it.
-target_compile_definitions(${BK_T}Kernel PUBLIC BK_GAME_ID="${BK_GAME}" BK_GAME_TITLE="${BK_GAME_TITLE}")
+target_compile_definitions(${BK_T}Kernel PUBLIC BK_GAME_ID="${BK_GAME}" BK_GAME_TITLE="${BK_GAME_TITLE}"
+                                                 BK_DISC_ID="${BK_DISC}" BK_LAUNCH_MAP="${BK_LAUNCH_MAP}")
 target_include_directories(${BK_T}Kernel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/audio")
 target_link_libraries(${BK_T}Kernel PUBLIC ${BK_RECOMP_LIBRARY} PRIVATE BKFFmpeg BKZlib)
 if(MSVC) # clang-cl
@@ -594,7 +597,7 @@ add_library(${BK_T}Gpu STATIC
     gpu/worker_pool.cpp
 )
 if(BK_GAME_CODE)
-    set(BK_ICON_NAME ${BK_GAME})
+    set(BK_ICON_NAME ${BK_DISC}) # a disc's second executable shows its game's icon
 else()
     set(BK_ICON_NAME bktrilogy)
 endif()
@@ -749,14 +752,14 @@ if(BK_GAME_CODE)
     endif()
 
     add_executable(${BK_GAME_NAME}Recomp game_main.cpp)
-    if(WIN32 AND EXISTS "${PROJECT_SOURCE_DIR}/tools/icon/${BK_GAME}.ico")
+    if(WIN32 AND EXISTS "${PROJECT_SOURCE_DIR}/tools/icon/${BK_DISC}.ico")
         # The exe's icon (original art, tools/icon/make_icon.py): Explorer, shortcuts, and the
         # window and taskbar, since SDL gives its window class the exe's first icon.
         set(BK_ICON_RC "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}_icon.rc")
-        file(WRITE "${BK_ICON_RC}.in" "1 ICON \"${PROJECT_SOURCE_DIR}/tools/icon/${BK_GAME}.ico\"\n")
+        file(WRITE "${BK_ICON_RC}.in" "1 ICON \"${PROJECT_SOURCE_DIR}/tools/icon/${BK_DISC}.ico\"\n")
         configure_file("${BK_ICON_RC}.in" "${BK_ICON_RC}" COPYONLY)
         target_sources(${BK_GAME_NAME}Recomp PRIVATE "${BK_ICON_RC}")
-        set_property(SOURCE "${BK_ICON_RC}" APPEND PROPERTY OBJECT_DEPENDS "${PROJECT_SOURCE_DIR}/tools/icon/${BK_GAME}.ico")
+        set_property(SOURCE "${BK_ICON_RC}" APPEND PROPERTY OBJECT_DEPENDS "${PROJECT_SOURCE_DIR}/tools/icon/${BK_DISC}.ico")
     endif()
     target_link_libraries(${BK_GAME_NAME}Recomp PRIVATE ${BK_T}Gpu ${BK_T}Rt ${BK_T}Input ${BK_T}Audio ${BK_T}Patches)
     # The DirectX Shader Compiler is loaded at run time from the executable's folder.
@@ -890,7 +893,7 @@ endif() # BK_FIRST_INSTANCE
 # runner exits with 77 and ctest reports the tests as skipped. Every test uses scratch save, mods
 # and config folders under the build tree (CLAUDE.md §2). The render checks' swap numbers, menu presses and colour
 # thresholds were measured on each title in Phase 2.
-set(BK_XEX "${BK_DATA_DIR}/default_unpacked.xex")
+set(BK_XEX "${BK_XEX_FILE}")
 set(BK_GAME_DIR "${BK_DATA_DIR}/game") # tools/gdf_extract.py output (docs/phase0.md)
 set(BK_TEST_SAVE_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save")
 set(BK_TEST_MODS_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_mods")   # scratch, empty
@@ -903,7 +906,9 @@ set(BK_FRONT_END_bigbumpin "w_frontend_fetm.xen")
 set(BK_FRONT_END_sneakking "l_kingme_frontendsector.xen")
 set(BK_FRONT_END_pocketbikeracer "attract_")
 
-if(BK_GAME_CODE)
+# A disc's second executable (BK_XEX_STEM CharacterTool) gets its own tests once it boots
+# (Phase 3); these are the games' own.
+if(BK_GAME_CODE AND BK_XEX_STEM STREQUAL "default")
     # The title reaches its per-frame main loop and presents 300 frames.
     add_test(NAME ${BK_GAME}_boot_reaches_main_loop
         COMMAND ${BK_GAME_NAME}Headless "${BK_XEX}" --game-dir "${BK_GAME_DIR}"
@@ -928,7 +933,7 @@ if(BK_GAME_CODE)
     endif()
 endif()
 
-if(TARGET ${BK_GAME_NAME}Recomp)
+if(TARGET ${BK_GAME_NAME}Recomp AND BK_XEX_STEM STREQUAL "default")
     # Windowed runner: SDL3 window + GPU device come up and the title's swaps are presented
     # (needs a GPU and a desktop session).
     add_test(NAME ${BK_GAME}_windowed_presents_swaps

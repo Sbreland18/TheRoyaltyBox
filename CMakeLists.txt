@@ -2,12 +2,18 @@ cmake_minimum_required(VERSION 3.25)
 
 project(BKTrilogyRecomp LANGUAGES C CXX)
 
-# The three titles: id | CMake name | window title. Each one is built only when enabled and its
-# recompiled code exists (recomp/<id>/generated), so owners of 1, 2 or 3 discs build what they own.
+# The titles: id | CMake name | window title | disc (source/<disc>/) | xex stem. Each one is built
+# only when enabled and its recompiled code exists (recomp/<id>/generated), so owners of 1, 2 or
+# 3 discs build what they own. Big Bumpin' and Pocketbike Racer each carry a second executable,
+# CharacterTool.xex (the Create Character menu starts it with XamLoaderLaunchTitle and it
+# launches default.xex again): it is recompiled as its own target on its disc's switch
+# (BK_BUILD_BIGBUMPIN / BK_BUILD_POCKETBIKERACER).
 set(BK_TITLES
-    "bigbumpin|BigBumpin|Big Bumpin'"
-    "pocketbikeracer|PocketbikeRacer|Pocketbike Racer"
-    "sneakking|SneakKing|Sneak King")
+    "bigbumpin|BigBumpin|Big Bumpin'|bigbumpin|default"
+    "bigbumpin_chartool|BigBumpinCharacterTool|Big Bumpin' Create Character|bigbumpin|CharacterTool"
+    "pocketbikeracer|PocketbikeRacer|Pocketbike Racer|pocketbikeracer|default"
+    "pocketbikeracer_chartool|PocketbikeRacerCharacterTool|Pocketbike Racer Create Character|pocketbikeracer|CharacterTool"
+    "sneakking|SneakKing|Sneak King|sneakking|default")
 option(BK_BUILD_BIGBUMPIN "Build Big Bumpin' (needs recomp/bigbumpin/generated)" ON)
 option(BK_BUILD_POCKETBIKERACER "Build Pocketbike Racer (needs recomp/pocketbikeracer/generated)" ON)
 option(BK_BUILD_SNEAKKING "Build Sneak King (needs recomp/sneakking/generated)" ON)

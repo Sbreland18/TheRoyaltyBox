@@ -8,11 +8,18 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace HostOs
 {
     // The folder of the running executable; empty if it cannot be found.
     std::filesystem::path ExecutableDir();
+
+    // Starts `exe` with `args` (not including the program name) as a separate process that
+    // outlives this one, with this process's working directory and environment. False (with a
+    // message in `error`) if it could not be started.
+    bool StartProcess(const std::filesystem::path& exe, const std::vector<std::string>& args, std::string& error);
 
     // Lowers the calling thread's priority one step below normal (background work).
     void LowerCurrentThreadPriority();

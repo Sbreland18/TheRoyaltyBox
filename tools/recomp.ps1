@@ -1,15 +1,22 @@
 # Rebuild XenonRecomp (tools/XenonRecomp) and regenerate recomp/<game>/generated for one title
 # or all three. Prints, per title, a summary of unsupported instructions and other recompiler errors.
 #   powershell tools/recomp.ps1 -Game sneakking        (bigbumpin | pocketbikeracer | sneakking | all)
+# A disc's second executable (CharacterTool.xex on Big Bumpin' and Pocketbike Racer) is its own
+# target: bigbumpin_chartool, pocketbikeracer_chartool (also part of 'all').
 param(
-    [ValidateSet('bigbumpin', 'pocketbikeracer', 'sneakking', 'all')][string]$Game = 'all',
+    [ValidateSet('bigbumpin', 'bigbumpin_chartool', 'pocketbikeracer', 'pocketbikeracer_chartool', 'sneakking', 'all')][string]$Game = 'all',
     [switch]$NoBuild,
     [string]$BuildDir = 'build\xenonrecomp')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $vc   = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
 $bld  = Join-Path $root $BuildDir
-$games = if ($Game -eq 'all') { @('bigbumpin', 'pocketbikeracer', 'sneakking') } else { @($Game) }
+$games = if ($Game -eq 'all') { @('bigbumpin', 'bigbumpin_chartool', 'pocketbikeracer', 'pocketbikeracer_chartool', 'sneakking') } else { @($Game) }
+# Each target's disc folder (source\<disc>) and xex.
+function Get-Xex([string]$g) {
+    if ($g -like '*_chartool') { return "source\$($g -replace '_chartool$','')\CharacterTool_unpacked.xex" }
+    return "source\$g\default_unpacked.xex"
+}
 
 if (-not $NoBuild) {
     $cfg = ''
@@ -25,8 +32,13 @@ if (-not $NoBuild) {
 foreach ($g in $games) {
     $out = Join-Path $root "recomp\$g\generated"
     $log = Join-Path $root "build\xenonrecomp_$g.log"
-    if (-not (Test-Path (Join-Path $root "source\$g\default_unpacked.xex"))) {
-        "[$g] skipped: source\$g\default_unpacked.xex not found"
+    $xex = Get-Xex $g
+    if (-not (Test-Path (Join-Path $root $xex))) {
+        "[$g] skipped: $xex not found"
+        continue
+    }
+    if (-not (Test-Path (Join-Path $root "tools\$g\config.toml"))) {
+        "[$g] skipped: tools\$g\config.toml not written yet"
         continue
     }
     if (Test-Path $out) { Get-ChildItem -LiteralPath $out -File | Remove-Item -Force }

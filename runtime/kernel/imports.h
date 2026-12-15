@@ -1,4 +1,6 @@
 #pragma once
+
+#include <string>
 #include <cstdint>
 
 namespace Imports
@@ -29,6 +31,13 @@ namespace Imports
 
 namespace Kernel
 {
-    // Start refreshing the KeTimeStampBundle variable import at guest lock (kernel_core.cpp).
+    // Start refreshing the KeTimeStampBundle variable import (kernel_core.cpp).
     void StartTimeStampBundle(uint32_t block);
+
+    // XamLoaderLaunchTitle (kernel_core.cpp) starts the disc's other executable as a new
+    // process: the runner's own command line (before any option is removed), the xex this
+    // process runs, and launch data handed over in a file (--launch-data, read once, deleted).
+    void SetLaunchArguments(int argc, char** argv);
+    void SetLaunchXexPath(const std::string& xex);
+    bool LoadLaunchDataFile(const char* path);
 }

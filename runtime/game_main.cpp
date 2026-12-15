@@ -64,6 +64,7 @@
 #include "audio_sink.h"
 #include "command_processor.h"
 #include "host_input.h"
+#include "imports.h"
 #include "kernel_objects.h"
 #include "kernel_video.h"
 #include "shader_prebuild.h"
@@ -148,6 +149,7 @@ extern "C"
 
 int main(int argc, char** argv)
 {
+    Kernel::SetLaunchArguments(argc, argv); // XamLoaderLaunchTitle passes the player's options on
     // Options of the windowed runner only: removed before Runner::Load parses the rest.
     int gpu_validation = 0;
     bool streamline = true;

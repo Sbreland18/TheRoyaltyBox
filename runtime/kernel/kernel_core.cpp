@@ -9,6 +9,7 @@
 #include "process_exit.h"
 #include "game_pause.h"
 #include "guest_memory.h"
+#include "host_os.h"
 #include "imports.h"
 #include "kernel_objects.h"
 #include "log.h"
@@ -16,6 +17,11 @@
 #include <ppc_context.h>
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <string>
 #include <array>
 #include <atomic>
 #include <map>
@@ -843,8 +849,9 @@ PPC_FUNC(__imp__RtlFreeAnsiString)
 }
 
 // Launch data (XamLoaderSetLaunchData / GetLaunchDataSize / GetLaunchData), after Xenia's
-// xam_info.cc: one process-wide buffer. Nothing launches this title with data, so until the
-// title sets some itself both getters return X_ERROR_NOT_FOUND (0x490), as Xenia does.
+// xam_info.cc: one process-wide buffer. It holds what the previous executable set before
+// XamLoaderLaunchTitle (--launch-data). Otherwise, until the title sets some itself, both
+// getters return X_ERROR_NOT_FOUND (0x490), as Xenia does.
 namespace
 {
     constexpr uint32_t kXErrorNotFound = 0x490;
@@ -852,6 +859,45 @@ namespace
     std::mutex g_launch_data_mutex;
     std::vector<uint8_t> g_launch_data;
     bool g_launch_data_present = false;
+
+    std::vector<std::string> g_launch_args; // argv as the runner was started
+    std::string g_launch_xex;
+}
+
+void Kernel::SetLaunchArguments(int argc, char** argv)
+{
+    g_launch_args.assign(argv, argv + argc);
+}
+
+void Kernel::SetLaunchXexPath(const std::string& xex)
+{
+    g_launch_xex = xex;
+}
+
+bool Kernel::LoadLaunchDataFile(const char* path)
+{
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    std::FILE* f = ec || size > (1u << 20) ? nullptr : std::fopen(path, "rb");
+    if (f == nullptr)
+    {
+        LOG_KERNEL(ERROR, "--launch-data %s: cannot be read", path);
+        return false;
+    }
+    std::vector<uint8_t> data(static_cast<size_t>(size));
+    const bool ok = std::fread(data.data(), 1, data.size(), f) == data.size();
+    std::fclose(f);
+    std::filesystem::remove(path, ec);
+    if (!ok)
+    {
+        LOG_KERNEL(ERROR, "--launch-data %s: short read", path);
+        return false;
+    }
+    std::lock_guard lock(g_launch_data_mutex);
+    g_launch_data = std::move(data);
+    g_launch_data_present = true;
+    LOG_KERNEL(INFO, "Launch data from the previous executable: %zu bytes", g_launch_data.size());
+    return true;
 }
 
 // u32 XamLoaderSetLaunchData(const void* data, u32 size) -> 0.
@@ -907,11 +953,135 @@ PPC_FUNC(__imp__XamLoaderGetLaunchData)
 }
 
 // void XamLoaderTerminateTitle() and XamLoaderLaunchTitle(path, flags): the title leaves for
-// the dashboard or another executable, which on the PC means the program ends. Callers: the
-// XAPI start-up checks in sub_82173F18 (region / media) and sub_82B5B1D8 (after the dirty-disc
-// message; Condemned 2 call sites). Logged, then exit code 6 ("the title quit to the dashboard"),
-// so a boot test that ends here fails instead of passing with 0 (both Big Bumpin' and Sneak
-// King did this during their first boots).
+// the dashboard or another executable. Leaving for the dashboard (XamLoaderTerminateTitle, or
+// an empty path) ends the program: logged, then exit code 6 ("the title quit to the
+// dashboard"), so a boot test that ends there fails instead of passing with 0. Big Bumpin' and
+// Sneak King both did this from their XAPI start-up checks during their first boots.
+//
+// A path naming an executable on the same disc starts that executable's own recompiled program
+// instead, then this process ends with 0. BK_LAUNCH_MAP (xex stem -> program name, from the
+// top-level BK_TITLES) names the program. It gets this process's folders and options, the
+// matching <stem>_unpacked.xex next to this one, and the launch data in a file. Big Bumpin's
+// Create Character works this way: sub_825F7EF0 goes through sub_820A03B8, which calls
+// XamLoaderSetLaunchData("default.xex", 12) and then XamLoaderLaunchTitle(0x82711200 =
+// "CharacterTool.xex", 0). CharacterTool.xex launches default.xex to come back.
+namespace
+{
+    // `path`'s file name without its extension, lower case ("game:\\CharacterTool.xex" ->
+    // "charactertool").
+    std::string LaunchStem(std::string path)
+    {
+        const size_t slash = path.find_last_of("\\/:");
+        if (slash != std::string::npos)
+            path.erase(0, slash + 1);
+        if (const size_t dot = path.rfind('.'); dot != std::string::npos)
+            path.erase(dot);
+        for (char& c : path)
+            c = char(std::tolower(static_cast<unsigned char>(c)));
+        return path;
+    }
+
+    // The program for a launched xex stem (BK_LAUNCH_MAP "default=BigBumpin,CharacterTool=...,"),
+    // and the stem as the map spells it; empty if the disc has no such executable.
+    std::string LaunchProgram(const std::string& stem, std::string& map_stem)
+    {
+        const std::string map = BK_LAUNCH_MAP;
+        size_t at = 0;
+        while (at < map.size())
+        {
+            size_t end = map.find(',', at);
+            if (end == std::string::npos)
+                end = map.size();
+            const std::string entry = map.substr(at, end - at);
+            at = end + 1;
+            const size_t eq = entry.find('=');
+            if (eq == std::string::npos)
+                continue;
+            if (LaunchStem(entry.substr(0, eq)) == stem)
+            {
+                map_stem = entry.substr(0, eq);
+                return entry.substr(eq + 1);
+            }
+        }
+        return {};
+    }
+
+    // Starts the program for `path`; false (logged) if there is none or it cannot be started.
+    bool LaunchExecutable(const std::string& path)
+    {
+        std::string map_stem;
+        const std::string program = LaunchProgram(LaunchStem(path), map_stem);
+        if (program.empty() || g_launch_args.empty())
+        {
+            LOG_KERNEL(ERROR, "XamLoaderLaunchTitle(\"%s\"): no recompiled program for it on this disc (%s)", path.c_str(),
+                       BK_LAUNCH_MAP);
+            return false;
+        }
+        // This runner's kind (Headless or Recomp) and the executable's extension carry over.
+        const std::filesystem::path self(g_launch_args[0]);
+        const std::string self_stem = self.stem().string();
+        const char* kind = self_stem.size() >= 8 && self_stem.compare(self_stem.size() - 8, 8, "Headless") == 0 ? "Headless" : "Recomp";
+        std::filesystem::path exe = HostOs::ExecutableDir() / (program + kind);
+        exe += self.extension();
+        const std::filesystem::path xex = std::filesystem::path(g_launch_xex).parent_path() / (map_stem + "_unpacked.xex");
+        std::error_code ec;
+        if (!std::filesystem::exists(exe, ec) || !std::filesystem::exists(xex, ec))
+        {
+            LOG_KERNEL(ERROR, "XamLoaderLaunchTitle(\"%s\"): %s or %s is missing (it is built with %s's switch)", path.c_str(),
+                       exe.string().c_str(), xex.string().c_str(), BK_DISC_ID);
+            return false;
+        }
+        // The player's folders and display options carry over. Test-only options (scripted
+        // input, frame checks, captures, timeouts) and the log do not.
+        std::vector<std::string> args{xex.string()};
+        static constexpr const char* kWithValue[] = {"--game-dir", "--save-dir", "--mods-dir", "--config-dir"};
+        static constexpr const char* kFlags[] = {"--mute", "--no-pause-unfocused", "--gpu-validation", "--no-streamline"};
+        auto listed = [](const auto& list, const std::string& a) {
+            return std::find_if(std::begin(list), std::end(list), [&](const char* l) { return a == l; }) != std::end(list);
+        };
+        for (size_t i = 1; i < g_launch_args.size(); i++)
+        {
+            const std::string& a = g_launch_args[i];
+            if (listed(kWithValue, a) && i + 1 < g_launch_args.size())
+            {
+                args.push_back(a);
+                args.push_back(g_launch_args[++i]);
+            }
+            else if (listed(kFlags, a))
+                args.push_back(a);
+        }
+        {
+            std::lock_guard lock(g_launch_data_mutex);
+            if (g_launch_data_present)
+            {
+                const std::filesystem::path file =
+                    std::filesystem::temp_directory_path(ec) /
+                    ("bk_launch_" + std::to_string(uint64_t(std::chrono::steady_clock::now().time_since_epoch().count())) + ".bin");
+                std::FILE* f = std::fopen(file.string().c_str(), "wb");
+                const bool ok = f != nullptr && std::fwrite(g_launch_data.data(), 1, g_launch_data.size(), f) == g_launch_data.size();
+                if (f != nullptr)
+                    std::fclose(f);
+                if (!ok)
+                {
+                    LOG_KERNEL(ERROR, "XamLoaderLaunchTitle: launch data could not be written to %s", file.string().c_str());
+                    return false;
+                }
+                args.push_back("--launch-data");
+                args.push_back(file.string());
+            }
+        }
+        std::string error;
+        if (!HostOs::StartProcess(exe, args, error))
+        {
+            LOG_KERNEL(ERROR, "XamLoaderLaunchTitle(\"%s\"): %s could not be started: %s", path.c_str(), exe.string().c_str(),
+                       error.c_str());
+            return false;
+        }
+        LOG_KERNEL(INFO, "XamLoaderLaunchTitle(\"%s\"): started %s; this program ends", path.c_str(), exe.string().c_str());
+        return true;
+    }
+}
+
 PPC_FUNC(__imp__XamLoaderTerminateTitle)
 {
     (void)base;
@@ -924,7 +1094,23 @@ PPC_FUNC(__imp__XamLoaderLaunchTitle)
 {
     (void)base;
     IMPORT_ENTER(XamLoaderLaunchTitle);
-    LOG_KERNEL(ERROR, "XamLoaderLaunchTitle(%08X, flags %08X): the title asked to launch another executable; exiting (lr=%08X)",
-               ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr));
+    std::string path;
+    for (uint32_t addr = ctx.r3.u32; addr != 0 && path.size() < 260; addr++)
+    {
+        const char c = char(GuestMemory::Base()[addr]);
+        if (c == 0)
+            break;
+        path.push_back(c);
+    }
+    LOG_KERNEL(INFO, "XamLoaderLaunchTitle(%08X \"%s\", flags %08X) (lr=%08X)", ctx.r3.u32, path.c_str(), ctx.r4.u32,
+               uint32_t(ctx.lr));
+    if (path.empty())
+    {
+        LOG_KERNEL(ERROR, "XamLoaderLaunchTitle: no path, so the title leaves for the dashboard; exiting");
+        Kernel::EndProcess(6);
+    }
+    if (LaunchExecutable(path))
+        Kernel::EndProcess(0);
+    LOG_KERNEL(ERROR, "XamLoaderLaunchTitle: the other executable could not be started; exiting");
     Kernel::EndProcess(6);
 }

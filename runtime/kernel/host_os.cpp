@@ -8,6 +8,8 @@
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
 
@@ -22,6 +24,52 @@ std::filesystem::path HostOs::ExecutableDir()
     if (n == 0 || n >= MAX_PATH)
         return {};
     return std::filesystem::path(exe).parent_path();
+}
+
+namespace
+{
+    // One argument for CreateProcessW's command line, quoted by the rules CommandLineToArgvW
+    // reads back: backslashes double only before a quote or the closing quote.
+    void AppendQuoted(std::wstring& line, const std::wstring& arg)
+    {
+        line.push_back(L'"');
+        size_t backslashes = 0;
+        for (const wchar_t c : arg)
+        {
+            if (c == L'\\')
+            {
+                backslashes++;
+                continue;
+            }
+            line.append(c == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
+            backslashes = 0;
+            line.push_back(c);
+        }
+        line.append(backslashes * 2, L'\\');
+        line.push_back(L'"');
+    }
+}
+
+bool HostOs::StartProcess(const std::filesystem::path& exe, const std::vector<std::string>& args, std::string& error)
+{
+    std::wstring line;
+    AppendQuoted(line, exe.wstring());
+    for (const std::string& a : args)
+    {
+        line.push_back(L' ');
+        AppendQuoted(line, std::filesystem::path(std::u8string(a.begin(), a.end())).wstring());
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.wstring().c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    {
+        error = "CreateProcessW failed with error " + std::to_string(GetLastError());
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
 }
 
 void HostOs::LowerCurrentThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
@@ -126,6 +174,7 @@ void HostOs::InstallCrashHandler(CrashReport report)
 #include <pthread.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <spawn.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
@@ -135,7 +184,27 @@ void HostOs::InstallCrashHandler(CrashReport report)
 #include <cstring>
 #include <vector>
 
+extern char** environ;
 extern "C" char __executable_start; // the executable's first byte (GNU ld and lld define it)
+
+bool HostOs::StartProcess(const std::filesystem::path& exe, const std::vector<std::string>& args, std::string& error)
+{
+    std::vector<std::string> owned;
+    owned.push_back(exe.string());
+    owned.insert(owned.end(), args.begin(), args.end());
+    std::vector<char*> argv;
+    for (std::string& a : owned)
+        argv.push_back(a.data());
+    argv.push_back(nullptr);
+    pid_t pid = 0;
+    const int result = posix_spawn(&pid, owned[0].c_str(), nullptr, nullptr, argv.data(), environ);
+    if (result != 0)
+    {
+        error = std::string("posix_spawn failed: ") + strerror(result);
+        return false;
+    }
+    return true;
+}
 
 std::filesystem::path HostOs::ExecutableDir()
 {
