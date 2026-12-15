@@ -147,8 +147,15 @@ namespace Kernel
     }
 }
 
-// mftb for the recompiled code (recomp/indirect_call.h): the host TSC as a 50 MHz timebase.
+// mftb for the recompiled code (recomp/indirect_call.h): the host TSC as a 50 MHz timebase,
+// counted from process start (a console's timebase starts near 0 at boot; the host TSC carries
+// the PC's uptime, ~8e13 ticks at 50 MHz after 18 days).
+namespace
+{
+    const uint64_t g_tsc_origin = __rdtsc();
+}
+
 extern "C" uint64_t BKGuestTimebase()
 {
-    return Kernel::TscToTimebase(__rdtsc());
+    return Kernel::TscToTimebase(__rdtsc() - g_tsc_origin);
 }

@@ -887,24 +887,45 @@ endif() # BK_FIRST_INSTANCE
 
 # Per-title game tests. They run the real title, so they need the local game data
 # (source/<game>/default_unpacked.xex and source/<game>/game, never committed); without it the
-# runner exits with 77 and ctest reports the tests as skipped. Only the title-neutral checks are
-# defined here; the front-end, title-screen and level checks (swap numbers, menu presses, colour
-# thresholds) are measured on each title in Phases 1-2 and added then (never copied from the
-# previous port or from another title in the trilogy).
+# runner exits with 77 and ctest reports the tests as skipped. Every test uses scratch save, mods
+# and config folders under the build tree (CLAUDE.md §2). Title-screen and level checks (swap
+# numbers, menu presses, colour thresholds) are measured on each title in Phase 2.
 set(BK_XEX "${BK_DATA_DIR}/default_unpacked.xex")
 set(BK_GAME_DIR "${BK_DATA_DIR}/game") # tools/gdf_extract.py output (docs/phase0.md)
 set(BK_TEST_SAVE_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save")
+set(BK_TEST_MODS_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_mods")   # scratch, empty
+set(BK_TEST_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_config") # scratch
+file(MAKE_DIRECTORY "${BK_TEST_MODS_DIR}" "${BK_TEST_CONFIG_DIR}")
+# First front-end file each title opens (measured on each title's own headless boot, Phase 1,
+# docs/phase1-boot.md). Pocketbike Racer keeps its front end in data360.wad; its attract movie
+# plays only once the title screen has sat idle, so it marks the front end there.
+set(BK_FRONT_END_bigbumpin "w_frontend_fetm.xen")
+set(BK_FRONT_END_sneakking "l_kingme_frontendsector.xen")
+set(BK_FRONT_END_pocketbikeracer "attract_")
 
 if(BK_GAME_CODE)
     # The title reaches its per-frame main loop and presents 300 frames.
     add_test(NAME ${BK_GAME}_boot_reaches_main_loop
         COMMAND ${BK_GAME_NAME}Headless "${BK_XEX}" --game-dir "${BK_GAME_DIR}"
-                --save-dir "${BK_TEST_SAVE_DIR}" --log "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_boot_main_loop.log"
+                --save-dir "${BK_TEST_SAVE_DIR}" --mods-dir "${BK_TEST_MODS_DIR}"
+                --log "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_boot_main_loop.log"
                 --timeout 40 --exit-after-swaps 300)
     set_tests_properties(${BK_GAME}_boot_reaches_main_loop PROPERTIES
         SKIP_RETURN_CODE 77
         TIMEOUT 120
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    # The title gets as far as its front end: it opens its first front-end file.
+    if(DEFINED BK_FRONT_END_${BK_GAME})
+        add_test(NAME ${BK_GAME}_boot_reaches_front_end
+            COMMAND ${BK_GAME_NAME}Headless "${BK_XEX}" --game-dir "${BK_GAME_DIR}"
+                    --save-dir "${BK_TEST_SAVE_DIR}" --mods-dir "${BK_TEST_MODS_DIR}"
+                    --log "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_boot_front_end.log"
+                    --timeout 90 --exit-on-open "${BK_FRONT_END_${BK_GAME}}")
+        set_tests_properties(${BK_GAME}_boot_reaches_front_end PROPERTIES
+            SKIP_RETURN_CODE 77
+            TIMEOUT 150
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    endif()
 endif()
 
 if(TARGET ${BK_GAME_NAME}Recomp)
@@ -912,7 +933,8 @@ if(TARGET ${BK_GAME_NAME}Recomp)
     # (needs a GPU and a desktop session).
     add_test(NAME ${BK_GAME}_windowed_presents_swaps
         COMMAND ${BK_GAME_NAME}Recomp "${BK_XEX}" --game-dir "${BK_GAME_DIR}"
-                --save-dir "${BK_TEST_SAVE_DIR}" --log "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_windowed.log"
+                --save-dir "${BK_TEST_SAVE_DIR}" --mods-dir "${BK_TEST_MODS_DIR}" --config-dir "${BK_TEST_CONFIG_DIR}"
+                --log "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_windowed.log"
                 --timeout 40 --exit-after-swaps 120 --mute --no-pause-unfocused)
     set_tests_properties(${BK_GAME}_windowed_presents_swaps PROPERTIES
         SKIP_RETURN_CODE 77
