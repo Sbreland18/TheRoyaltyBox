@@ -122,7 +122,6 @@ namespace
         // each a real implementation; none of them may report success without its outputs.
         // IoDismount*/Stfs*/XeKeysConsole* have no Xenia implementation: fail them.
         {"IoDismountVolumeByFileHandle", STATUS_UNSUCCESSFUL},
-        {"MmQueryStatistics", STATUS_UNSUCCESSFUL},           // fills a stats struct in Xenia
         {"NtDeviceIoControlFile", STATUS_UNSUCCESSFUL},
         {"StfsControlDevice", STATUS_UNSUCCESSFUL},
         {"StfsCreateDevice", STATUS_UNSUCCESSFUL},
@@ -144,7 +143,6 @@ namespace
         {"XexLoadImage", STATUS_NOT_IMPLEMENTED},
         {"XexUnloadImage", STATUS_NOT_IMPLEMENTED},
         {"XexGetProcedureAddress", STATUS_NOT_IMPLEMENTED},
-        {"XexGetModuleSection", STATUS_NOT_FOUND},            // Xenia without resource info
         {"XeKeysGetKey", STATUS_UNSUCCESSFUL},
         // No symbolic links in the VFS: the one creator, sub_82670460, tests `cmpwi r3,0 / bge`
         // and logs through sub_82669C40 on failure; its counterpart sub_8266F718 deletes it.

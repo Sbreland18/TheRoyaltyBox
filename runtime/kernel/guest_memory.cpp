@@ -39,6 +39,7 @@ namespace
     uint32_t g_xex_system_flags = 0;
     std::vector<uint8_t> g_xex_execution_info;
     GuestMemory::XexTls g_xex_tls;
+    GuestMemory::XexImage g_xex_image;
     std::map<uint32_t, uint32_t> g_physical_views; // physical start -> view base
 
     uint32_t BE32(const uint8_t* p)
@@ -170,6 +171,16 @@ namespace GuestMemory
         return g_base;
     }
 
+    const XexImage& XexImageInfo()
+    {
+        return g_xex_image;
+    }
+
+    uint64_t PhysicalUsedBytes()
+    {
+        return g_physical.UsedBytes();
+    }
+
     bool FindXexResource(const std::string& name, uint32_t& address, uint32_t& size)
     {
         for (const XexResource& r : g_xex_resources)
@@ -263,6 +274,7 @@ namespace GuestMemory
         const uint32_t load_address = BE32(&d[security_offset + 0x110]);
         if (image_base == 0)
             image_base = load_address;
+        g_xex_image = {image_base, image_size, entry};
 
         if (file_format != 0)
         {

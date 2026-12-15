@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <set>
+#include <string>
 
 namespace
 {
@@ -351,19 +352,94 @@ PPC_FUNC(__imp__KiApcNormalRoutineNop)
     IMPORT_ENTER(KiApcNormalRoutineNop);
 }
 
-// NTSTATUS XexGetModuleHandle(const char* name, HANDLE* out) -> *out = 0 and
-// STATUS_DLL_NOT_FOUND. No guest module objects exist (xam and xboxkrnl are host code). Its
-// callers sub_82686D50 and sub_82686F90 ask only for "xam.xex" (0x82053914), and only when
+// NTSTATUS XexGetModuleHandle(const char* name, HANDLE* out): for a named module -> *out = 0 and
+// STATUS_DLL_NOT_FOUND. No guest module objects exist (xam and xboxkrnl are host code). In
+// Condemned 2 (not yet re-verified for the BK titles) its callers sub_82686D50 and sub_82686F90 ask only for "xam.xex" (0x82053914), and only when
 // XamGetSystemVersion >= 0x200A3200: `bl XexGetModuleHandle / cmpwi r3,0 / blt`, then
 // XexGetProcedureAddress(handle, 36 or 80) (a stub failing STATUS_NOT_IMPLEMENTED). On either
 // failure they keep their function pointer at 0 and skip the call. (Xenia returns
 // X_ERROR_NOT_FOUND, 0x490, for an unknown module; these callers test the sign, so the NTSTATUS
 // form makes them take the failure path at the first call.)
+//
+// A null name means the title's own module (Xenia: GetExecutableModule). That gets a guest
+// X_LDR_DATA_TABLE_ENTRY (0x64 bytes, Xenia xmodule.h) holding image_base +0x1C, image_size
+// +0x20, full_image_size +0x38, entry_point +0x3C and a marker in checksum +0x48 (Xenia keeps
+// its kernel handle there); dll_base +0x18 stays 0 as in Xenia. In the first boot logs Big
+// Bumpin' and Sneak King got STATUS_DLL_NOT_FOUND here, then called XexGetModuleSection(0, "sig")
+// (lr 0x820AB3E8 / 0x82096698) and quit to the dashboard; which name they pass is still to be
+// confirmed from the next log.
+namespace
+{
+    constexpr uint32_t kTitleModuleMarker = 0x584D4F44; // "XMOD"
+    std::once_flag g_title_module_once;
+    uint32_t g_title_module = 0;
+
+    uint32_t TitleModuleHandle()
+    {
+        std::call_once(g_title_module_once, [] {
+            const GuestMemory::XexImage& image = GuestMemory::XexImageInfo();
+            g_title_module = GuestMemory::Alloc(0x64, 16);
+            if (g_title_module == 0)
+                return;
+            GuestMemory::Write32(g_title_module + 0x1C, image.base);
+            GuestMemory::Write32(g_title_module + 0x20, image.size);
+            GuestMemory::Write32(g_title_module + 0x38, image.size);
+            GuestMemory::Write32(g_title_module + 0x3C, image.entry);
+            GuestMemory::Write32(g_title_module + 0x48, kTitleModuleMarker);
+        });
+        return g_title_module;
+    }
+}
+
 PPC_FUNC(__imp__XexGetModuleHandle)
 {
     (void)base;
     IMPORT_ENTER(XexGetModuleHandle);
-    if (ctx.r4.u32 != 0)
-        GuestMemory::Write32(ctx.r4.u32, 0);
-    ctx.r3.u64 = 0xC0000135; // STATUS_DLL_NOT_FOUND
+    const uint32_t name = ctx.r3.u32;
+    const uint32_t out = ctx.r4.u32;
+    const uint32_t handle = name == 0 ? TitleModuleHandle() : 0;
+    if (out != 0)
+        GuestMemory::Write32(out, handle);
+    ctx.r3.u64 = handle != 0 ? 0 : 0xC0000135; // STATUS_DLL_NOT_FOUND for any named module
+}
+
+// NTSTATUS XexGetModuleSection(HANDLE module, const char* name, void** data, u32* size), after
+// Xenia (UserModule::GetSection): the title module's XEX_HEADER_RESOURCE_INFO entry whose
+// 8-character name matches -> *data = its guest address, *size = its size, STATUS_SUCCESS;
+// no such resource -> STATUS_NOT_FOUND; any other handle (including 0) ->
+// STATUS_INVALID_HANDLE, as Xenia's object lookup fails.
+PPC_FUNC(__imp__XexGetModuleSection)
+{
+    (void)base;
+    IMPORT_ENTER(XexGetModuleSection);
+    const uint32_t module = ctx.r3.u32;
+    const uint32_t name_ptr = ctx.r4.u32;
+    const uint32_t data_ptr = ctx.r5.u32;
+    const uint32_t size_ptr = ctx.r6.u32;
+    if (module == 0 || module != g_title_module)
+    {
+        LOG_KERNEL(WARN, "XexGetModuleSection: unknown module handle %08X (lr=%08X)", module, uint32_t(ctx.lr));
+        ctx.r3.u64 = 0xC0000008; // STATUS_INVALID_HANDLE
+        return;
+    }
+    std::string name;
+    for (uint32_t i = 0; name_ptr != 0 && i < 8; i++)
+    {
+        const char c = char(GuestMemory::Base()[name_ptr + i]);
+        if (c == 0)
+            break;
+        name += c;
+    }
+    uint32_t address = 0, size = 0;
+    if (!GuestMemory::FindXexResource(name, address, size))
+    {
+        LOG_KERNEL(WARN, "XexGetModuleSection: no \"%s\" resource (lr=%08X)", name.c_str(), uint32_t(ctx.lr));
+        ctx.r3.u64 = 0xC0000225; // STATUS_NOT_FOUND
+        return;
+    }
+    if (data_ptr != 0)
+        GuestMemory::Write32(data_ptr, address);
+    if (size_ptr != 0)
+        GuestMemory::Write32(size_ptr, size);
+    ctx.r3.u64 = 0;
 }

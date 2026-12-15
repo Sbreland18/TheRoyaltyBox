@@ -73,6 +73,16 @@ public:
         return size;
     }
 
+    // Total bytes of live allocations.
+    uint64_t UsedBytes()
+    {
+        std::lock_guard lock(m_mutex);
+        uint64_t used = 0;
+        for (const auto& a : m_allocs)
+            used += a.second;
+        return used;
+    }
+
     bool Find(uint32_t addr, uint32_t* start, uint32_t* size)
     {
         std::lock_guard lock(m_mutex);

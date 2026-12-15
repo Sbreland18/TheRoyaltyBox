@@ -38,6 +38,13 @@ namespace GuestMemory
         uint32_t slot_count = 0, raw_data_address = 0, data_size = 0, raw_data_size = 0;
     };
     const XexTls& XexTlsInfo(); // all zero if the header is absent
+    // Where the loaded XEX image sits (security info load address, image size, entry point);
+    // all zero before LoadXex succeeds.
+    struct XexImage
+    {
+        uint32_t base = 0, size = 0, entry = 0;
+    };
+    const XexImage& XexImageInfo();
     // A resource of the loaded XEX (XEX_HEADER_RESOURCE_INFO, 0x000002FF: u32 header size, then
     // 16-byte entries of an 8-character name, the guest address and the size). Condemned has
     // one, named after its title id ("534507D2"): the title's XDBF/SPA data. False if absent.
@@ -75,6 +82,7 @@ namespace GuestMemory
     uint32_t PhysicalAlloc(uint32_t view_base, uint32_t size, uint32_t align, uint32_t min_phys, uint32_t max_phys);
     uint32_t PhysicalFree(uint32_t guest_addr);  // size freed, 0 if not an allocation start
     uint32_t PhysicalSize(uint32_t guest_addr);  // size of the containing allocation, 0 if none
+    uint64_t PhysicalUsedBytes();                 // bytes of live physical allocations
     // Guest address of a physical address, through the view its allocation was made in
     // (0 if the physical address is not allocated). Used for GPU-side addresses.
     uint32_t PhysicalToGuest(uint32_t phys);

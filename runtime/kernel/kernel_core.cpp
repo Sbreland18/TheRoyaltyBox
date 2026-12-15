@@ -546,6 +546,50 @@ PPC_FUNC(__imp__MmQueryAllocationSize)
     ctx.r3.u64 = size;
 }
 
+// NTSTATUS MmQueryStatistics(MM_STATISTICS* stats), after Xenia xboxkrnl_memory.cc: the caller
+// sets stats->size to 104 (else X_STATUS_BUFFER_TOO_SMALL; null -> X_STATUS_INVALID_PARAMETER);
+// the struct is zeroed and filled with Xenia's values (512 MB in 4 KB pages, 0x300 kernel pages),
+// with the title's available pages = total - live physical allocations. Layout (big-endian u32):
+// +0 size, +4 total_physical_pages, +8 kernel_pages, +0xC title section (11 u32: available,
+// total VM bytes, reserved VM bytes, physical, pool, stack, image, heap, virtual, page table,
+// cache pages), +0x38 system section (11 u32, all 0 in Xenia), +0x64 highest_physical_page.
+// Big Bumpin' (lr 0x8212F424) and Sneak King (lr 0x820D36F4) call it during start-up, then
+// exit to the dashboard when it fails.
+PPC_FUNC(__imp__MmQueryStatistics)
+{
+    (void)base;
+    IMPORT_ENTER(MmQueryStatistics);
+    constexpr uint32_t kSize = 104;
+    constexpr uint32_t kTotalPages = 0x00020000;
+    const uint32_t stats = ctx.r3.u32;
+    if (stats == 0)
+    {
+        ctx.r3.u64 = 0xC000000D; // X_STATUS_INVALID_PARAMETER
+        return;
+    }
+    if (GuestMemory::Read32(stats) != kSize)
+    {
+        LOG_KERNEL(WARN, "MmQueryStatistics: size field %u, expected %u (lr=%08X)",
+                   GuestMemory::Read32(stats), kSize, uint32_t(ctx.lr));
+        ctx.r3.u64 = 0xC0000023; // X_STATUS_BUFFER_TOO_SMALL
+        return;
+    }
+    for (uint32_t off = 0; off < kSize; off += 4)
+        GuestMemory::Write32(stats + off, 0);
+    uint64_t used_pages = GuestMemory::PhysicalUsedBytes() / 4096;
+    if (used_pages >= kTotalPages)
+        used_pages = kTotalPages - 1;
+    GuestMemory::Write32(stats + 0x00, kSize);
+    GuestMemory::Write32(stats + 0x04, kTotalPages);
+    GuestMemory::Write32(stats + 0x08, 0x00000300);
+    const uint32_t title[11] = {uint32_t(kTotalPages - used_pages), 0x2FFF0000, 0x00160000, 0x00001000,
+                                0x10, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100};
+    for (uint32_t i = 0; i < 11; i++)
+        GuestMemory::Write32(stats + 0x0C + i * 4, title[i]);
+    GuestMemory::Write32(stats + 0x64, 0x0001FFFF);
+    ctx.r3.u64 = 0;
+}
+
 // MmQueryAddressProtect(u32 address) -> X_PAGE_* protection of the page, 0 if not mapped
 // (Xenia xboxkrnl_memory.cc: NOACCESS 1, READONLY 2, READWRITE 4, plus NOCACHE 0x200 and
 // WRITECOMBINE 0x400). Heap allocations and the loaded image are read-write; a physical
