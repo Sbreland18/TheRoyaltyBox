@@ -1,0 +1,681 @@
+//! Step 3, Reconstruct: builds the port on this PC from the player's verified copy and this
+//! source tree, in the steps of docs/phase0.md and the README (CLAUDE.md §5.6, "One-Click
+//! Local Build & Shader Prep"):
+//!
+//!  1. Pre-flight: the build tools are found (never installed) and the disk has room.
+//!  2. Game files: read straight out of the GOD package or disc image (what God2ISO and
+//!     extract-xiso do, without the intermediate image) or copied from the folder.
+//!  3. XEX: tools/xex_unpack.py (pure Python, every OS; the same bytes as `XexTool -e u -c u`),
+//!     then the SHA-256 of default_unpacked.xex is checked.
+//!  4. XenonRecomp, the recompiler, is built from its submodule.
+//!  5. The PowerPC code is recompiled to C++ (shaders are translated by XenosRecomp inside
+//!     the game, at run time).
+//!  6. The port is configured with CMake, pointed at this build's data and generated code.
+//!  7. The port is compiled (Ninja's [n/m] gives the progress).
+//!  8. Shader prep: `Condemned2 --prebuild-shaders` fills the shader cache.
+//!
+//! Every step writes to one log in `<data>\logs`. A step whose result is already there is
+//! skipped, so a cancelled or failed build resumes where it stopped.
+
+use crate::evidence::{Candidate, Kind, Partition};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// SHA-256 of default_unpacked.xex (docs/phase0.md).
+pub const UNPACKED_XEX_SHA256: &str = "E56BC0089E9614A03D1BC9CA4AF14BF41B18ADC4F69C4EA8762AD5C92DADEDAA";
+
+pub const STEPS: [&str; 8] = [
+    "Pre-flight checks",
+    "Game files",
+    "Unpack default.xex",
+    "Build XenonRecomp",
+    "Recompile the PowerPC code",
+    "Configure the port",
+    "Compile the port",
+    "Shader prep",
+];
+/// Rough share of the whole build each step takes, for the overall bar.
+const WEIGHTS: [f32; 8] = [1.0, 4.0, 1.0, 4.0, 8.0, 6.0, 70.0, 6.0];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StepState {
+    Running,
+    Done,
+    Skipped,
+    Failed,
+}
+
+/// What the pipeline reports to whoever shows it.
+pub trait Report: Send {
+    fn step(&mut self, index: usize, state: StepState, note: &str);
+    fn progress(&mut self, index: usize, fraction: f32);
+    fn line(&mut self, text: &str);
+}
+
+pub fn overall(step: usize, fraction: f32) -> f32 {
+    let total: f32 = WEIGHTS.iter().sum();
+    let before: f32 = WEIGHTS[..step].iter().sum();
+    (before + WEIGHTS[step] * fraction.clamp(0.0, 1.0)) / total
+}
+
+pub struct Paths {
+    /// The port's source tree (a checkout of this repository, with its submodules).
+    pub source: PathBuf,
+    /// This build's folder: `<data>\builds\current`.
+    pub work: PathBuf,
+    /// The profile whose config and save folders the shader prep uses.
+    pub profile: PathBuf,
+    pub logs: PathBuf,
+    /// The title this build is for (tools/<game>/config.toml): bigbumpin, pocketbikeracer or
+    /// sneakking. Phase 7 builds any 1, 2 or all 3 titles the owner's dumps cover.
+    pub game: &'static str,
+}
+
+/// The title the single-title builder builds until Phase 7 adds per-title selection.
+pub const DEFAULT_GAME: &str = "sneakking";
+
+impl Paths {
+    pub fn data(&self) -> PathBuf {
+        self.work.join("data")
+    }
+    pub fn game_dir(&self) -> PathBuf {
+        self.data().join("game") // BK_DATA_DIR/game (CMakeLists.txt)
+    }
+    pub fn xex(&self) -> PathBuf {
+        self.data().join("default_unpacked.xex")
+    }
+    pub fn recomp(&self) -> PathBuf {
+        self.work.join("recomp")
+    }
+    pub fn port(&self) -> PathBuf {
+        self.work.join("port")
+    }
+    pub fn game_exe(&self) -> PathBuf {
+        self.port().join("runtime").join(format!("Condemned2{}", std::env::consts::EXE_SUFFIX))
+    }
+    pub fn xenonrecomp_exe(&self) -> PathBuf {
+        self.work.join("xenonrecomp").join("XenonRecomp").join(format!("XenonRecomp{}", std::env::consts::EXE_SUFFIX))
+    }
+    pub fn xex_unpack(&self) -> PathBuf {
+        self.source.join("tools").join("xex_unpack.py")
+    }
+    /// Whether a finished build is here.
+    pub fn built(&self) -> bool {
+        self.game_exe().is_file() && self.work.join("build.ok").is_file()
+    }
+}
+
+/// The build tools, as found.
+#[derive(Default, Debug)]
+pub struct Tools {
+    pub env: HashMap<String, String>,
+    pub cmake: Option<PathBuf>,
+    pub ninja: Option<PathBuf>,
+    pub clang_cl: Option<PathBuf>,
+    pub vcvars: Option<PathBuf>,
+    pub python: Option<PathBuf>,
+    pub problems: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+fn find_on_path(env: &HashMap<String, String>, exe: &str) -> Option<PathBuf> {
+    let path = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone())?;
+    std::env::split_paths(&path).map(|d| d.join(exe)).find(|p| p.is_file())
+}
+
+/// Finds Visual Studio's C++ tools (vswhere), takes their environment (vcvars64), and looks
+/// for LLVM's clang-cl, CMake, Ninja and Python. Nothing is installed.
+pub fn find_tools(source: &Path) -> Tools {
+    let mut tools = Tools::default();
+    if !cfg!(windows) {
+        // Linux (and the Steam Deck): clang / clang++ 18+, CMake, Ninja and Python 3 from the
+        // system's packages (docs/phase6-linux.md lists them), found on PATH.
+        tools.env = std::env::vars().collect();
+        tools.clang_cl = find_on_path(&tools.env, "clang++");
+        tools.cmake = find_on_path(&tools.env, "cmake");
+        tools.ninja = find_on_path(&tools.env, "ninja");
+        tools.python = find_on_path(&tools.env, "python3");
+        if tools.clang_cl.is_none() || find_on_path(&tools.env, "clang").is_none() {
+            tools.problems.push("clang and clang++ (18 or newer) were not found: install them with your system's packages".into());
+        }
+        check_common(source, &mut tools);
+        return tools;
+    }
+    let vswhere = PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
+    let install = Command::new(&vswhere)
+        .args(["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let vcvars = install.map(|i| PathBuf::from(i).join(r"VC\Auxiliary\Build\vcvars64.bat")).filter(|p| p.is_file());
+    match &vcvars {
+        Some(v) => {
+            // `set` after vcvars64: the environment MSVC's tools need (cl, link, the Windows SDK).
+            // raw_arg: cmd.exe needs the quotes as written, not escaped the C runtime's way.
+            let mut c = Command::new("cmd");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                c.raw_arg(format!("/d /c \"call \"{}\" >nul && set\"", v.display()));
+            }
+            let out = c.output();
+            if let Ok(out) = out {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    if let Some((k, v)) = line.split_once('=') {
+                        tools.env.insert(k.to_string(), v.to_string());
+                    }
+                }
+            }
+            if tools.env.is_empty() {
+                tools.problems.push(format!("{} did not run", v.display()));
+            }
+        }
+        None => tools.problems.push(
+            "Visual Studio's C++ build tools (\"Desktop development with C++\", with a Windows SDK) were not found: install Visual Studio Build Tools 2022".into(),
+        ),
+    }
+    tools.vcvars = vcvars;
+    if tools.env.is_empty() {
+        tools.env = std::env::vars().collect();
+    }
+    // LLVM first on PATH, as the README's build does.
+    let llvm = PathBuf::from(r"C:\Program Files\LLVM\bin");
+    if llvm.join("clang-cl.exe").is_file() {
+        let key = tools.env.keys().find(|k| k.eq_ignore_ascii_case("PATH")).cloned().unwrap_or_else(|| "PATH".into());
+        let old = tools.env.get(&key).cloned().unwrap_or_default();
+        tools.env.insert(key, format!("{};{old}", llvm.display()));
+    }
+    tools.clang_cl = find_on_path(&tools.env, "clang-cl.exe");
+    tools.cmake = find_on_path(&tools.env, "cmake.exe");
+    tools.ninja = find_on_path(&tools.env, "ninja.exe");
+    tools.python = find_on_path(&tools.env, "py.exe").or_else(|| find_on_path(&tools.env, "python.exe"));
+    if tools.clang_cl.is_none() {
+        tools.problems.push("LLVM's clang-cl (18 or newer) was not found: install LLVM for Windows".into());
+    }
+    check_common(source, &mut tools);
+    tools
+}
+
+/// The C and C++ compilers CMake is given: clang-cl on Windows (MSVC's headers and libraries),
+/// clang / clang++ elsewhere.
+fn compilers() -> [&'static str; 2] {
+    if cfg!(windows) { ["-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl"] } else { ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"] }
+}
+
+/// The checks every OS shares: CMake, Ninja, Python 3 and the source tree's submodules.
+fn check_common(source: &Path, tools: &mut Tools) {
+    if tools.cmake.is_none() {
+        tools.problems.push("CMake (3.20 or newer) was not found".into());
+    }
+    if tools.ninja.is_none() {
+        tools.problems.push("Ninja was not found".into());
+    }
+    if tools.python.is_none() {
+        tools.problems.push("Python 3 was not found: it unpacks default.xex (tools/xex_unpack.py)".into());
+    }
+    for sub in ["tools/XenonRecomp/CMakeLists.txt", "tools/XenosRecomp/CMakeLists.txt", "runtime/thirdparty/SDL/CMakeLists.txt", "runtime/thirdparty/zlib/CMakeLists.txt", "runtime/thirdparty/imgui/imgui.h"] {
+        if !source.join(sub).is_file() {
+            tools.problems.push(format!("the source tree has no {sub}: its submodules are missing (git submodule update --init --recursive)"));
+        }
+    }
+    if !source.join("tools").join(DEFAULT_GAME).join("config.toml").is_file() {
+        tools.problems.push(format!("{} is not the port's source tree (no tools/{DEFAULT_GAME}/config.toml)", source.display()));
+    }
+}
+
+struct Runner<'a> {
+    report: &'a mut dyn Report,
+    log: File,
+    cancel: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl Runner<'_> {
+    fn line(&mut self, text: &str) {
+        let _ = writeln!(self.log, "{text}");
+        self.report.line(text);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Runs a command, logging every line. `parse` turns a line into the step's progress.
+    fn run(&mut self, step: usize, cmd: &mut Command, parse: &dyn Fn(&str) -> Option<f32>) -> io::Result<()> {
+        self.line(&format!("> {:?}", cmd));
+        let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null()).spawn()?;
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let mut readers = Vec::new();
+        for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn io::Read + Send>), child.stderr.take().map(|p| Box::new(p) as Box<dyn io::Read + Send>)].into_iter().flatten() {
+            let tx = tx.clone();
+            readers.push(std::thread::spawn(move || {
+                for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
+                    let _ = tx.send(String::from_utf8_lossy(&line).trim_end().to_string());
+                }
+            }));
+        }
+        drop(tx);
+        *self.child.lock().unwrap() = Some(child);
+        for line in rx {
+            if let Some(f) = parse(&line) {
+                self.report.progress(step, f);
+            }
+            self.line(&line);
+        }
+        for r in readers {
+            let _ = r.join();
+        }
+        let status = self.child.lock().unwrap().take().map(|mut c| c.wait()).transpose()?;
+        if self.cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
+        match status {
+            Some(s) if s.success() => Ok(()),
+            Some(s) => Err(io::Error::other(format!("exited with {s}"))),
+            None => Err(io::Error::other("the process was stopped")),
+        }
+    }
+}
+
+/// Ninja's "[12/345] ..." lines.
+fn ninja_progress(line: &str) -> Option<f32> {
+    let rest = line.strip_prefix('[')?;
+    let (pair, _) = rest.split_once(']')?;
+    let (n, m) = pair.split_once('/')?;
+    let (n, m) = (n.trim().parse::<f32>().ok()?, m.trim().parse::<f32>().ok()?);
+    (m > 0.0).then(|| n / m)
+}
+
+/// The game's "Shader prebuild progress: N of M" lines.
+fn prebuild_progress(line: &str) -> Option<f32> {
+    let at = line.find("Shader prebuild progress: ")?;
+    let rest = &line[at + 26..];
+    let (n, m) = rest.split_once(" of ")?;
+    let (n, m) = (n.trim().parse::<f32>().ok()?, m.trim().parse::<f32>().ok()?);
+    (m > 0.0).then(|| n / m)
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut f = File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = io::Read::read(&mut f, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex(&h.finalize()))
+}
+
+fn extract(r: &mut Runner, paths: &Paths, copy: &Candidate) -> io::Result<bool> {
+    let dest = paths.game_dir();
+    fs::create_dir_all(&dest)?;
+    let total = crate::manifest::total_size();
+    let mut done = 0u64;
+    let mut wrote = false;
+    let out_path = |rel: &str| -> io::Result<PathBuf> {
+        // Paths come from the manifest only, so nothing can land outside `dest`.
+        let p = dest.join(rel.split('/').collect::<PathBuf>());
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        Ok(p)
+    };
+    let mut partition = match copy.kind {
+        Kind::Folder => None,
+        _ => Some(Partition::open(copy)?),
+    };
+    let entries = match &mut partition {
+        Some(p) => p.entries()?,
+        None => Vec::new(),
+    };
+    for want in crate::manifest::FILES.iter() {
+        let target = out_path(want.path)?;
+        if target.metadata().is_ok_and(|m| m.len() == want.size) {
+            done += want.size;
+            continue;
+        }
+        r.line(&format!("writing {}", want.path));
+        wrote = true;
+        let tmp = target.with_extension("partial");
+        {
+            let mut out = io::BufWriter::new(File::create(&tmp)?);
+            match &mut partition {
+                Some(p) => {
+                    let entry = entries
+                        .iter()
+                        .find(|e| e.path.eq_ignore_ascii_case(want.path))
+                        .ok_or_else(|| io::Error::other(format!("{} is not in the copy", want.path)))?;
+                    let mut error = None;
+                    let cancel = r.cancel.clone();
+                    let ok = p.read_file(entry, |bytes| {
+                        if let Err(e) = out.write_all(bytes) {
+                            error = Some(e);
+                            return false;
+                        }
+                        done += bytes.len() as u64;
+                        r.report.progress(1, done as f32 / total as f32);
+                        !cancel.load(Ordering::Relaxed)
+                    })?;
+                    if let Some(e) = error {
+                        return Err(e);
+                    }
+                    if !ok {
+                        return Err(io::Error::other("cancelled"));
+                    }
+                }
+                None => {
+                    let mut src = File::open(copy.path.join(want.path))?;
+                    io::copy(&mut src, &mut out)?;
+                    done += want.size;
+                    r.report.progress(1, done as f32 / total as f32);
+                }
+            }
+            out.flush()?;
+        }
+        fs::rename(&tmp, &target)?;
+    }
+    Ok(wrote)
+}
+
+/// tools\config.toml for this build, in the build folder. XenonRecomp joins every path in it
+/// to the config's own folder as text (directoryPath + path), so the paths must be relative to
+/// it: the switch tables are copied in beside it, and the xex and the output are inside it.
+fn write_recomp_config(paths: &Paths) -> io::Result<PathBuf> {
+    let tools = paths.source.join("tools").join(paths.game);
+    let text = fs::read_to_string(tools.join("config.toml"))?;
+    fs::copy(tools.join("switch_tables.toml"), paths.work.join("switch_tables.toml"))?;
+    let mut out = String::new();
+    for line in text.lines() {
+        let key = line.split('=').next().unwrap_or("").trim();
+        let line = match key {
+            "file_path" => "file_path = \"data/default_unpacked.xex\"".to_string(),
+            "out_directory_path" => "out_directory_path = \"recomp\"".to_string(),
+            "switch_table_file_path" => "switch_table_file_path = \"switch_tables.toml\"".to_string(),
+            _ => line.to_string(),
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    let config = paths.work.join("config.toml");
+    fs::write(&config, out)?;
+    Ok(config)
+}
+
+fn newer(a: &Path, b: &Path) -> bool {
+    match (a.metadata().and_then(|m| m.modified()), b.metadata().and_then(|m| m.modified())) {
+        (Ok(a), Ok(b)) => a >= b,
+        _ => false,
+    }
+}
+
+/// Runs the whole pipeline. Returns the log's path; Err holds the failing step and why.
+pub fn build(paths: &Paths, copy: &Candidate, report: &mut dyn Report, cancel: Arc<AtomicBool>, child: Arc<Mutex<Option<Child>>>) -> Result<PathBuf, (usize, String)> {
+    fs::create_dir_all(&paths.work).map_err(|e| (0, e.to_string()))?;
+    fs::create_dir_all(&paths.logs).map_err(|e| (0, e.to_string()))?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let log_path = paths.logs.join(format!("build-{stamp}.log"));
+    let log = File::create(&log_path).map_err(|e| (0, e.to_string()))?;
+    let _ = fs::remove_file(paths.work.join("build.ok"));
+    let mut r = Runner { report, log, cancel, child };
+    r.line(&format!("Condemned 2 launcher build: source {}, copy {} ({})", paths.source.display(), copy.path.display(), copy.kind.name()));
+
+    macro_rules! step {
+        ($i:expr, $body:expr) => {{
+            if r.cancelled() {
+                return Err(($i, "cancelled".into()));
+            }
+            r.report.step($i, StepState::Running, "");
+            r.line(&format!("== {}", STEPS[$i]));
+            let result: io::Result<Option<String>> = $body;
+            match result {
+                Ok(Some(skip)) => r.report.step($i, StepState::Skipped, &skip),
+                Ok(None) => {
+                    r.report.progress($i, 1.0);
+                    r.report.step($i, StepState::Done, "")
+                }
+                Err(e) => {
+                    let why = e.to_string();
+                    r.line(&format!("FAILED: {why}"));
+                    r.report.step($i, StepState::Failed, &why);
+                    return Err(($i, why));
+                }
+            }
+        }};
+    }
+
+    let mut tools = find_tools(&paths.source);
+    step!(0, {
+        for w in &tools.warnings {
+            r.line(&format!("warning: {w}"));
+        }
+        // CMake keeps object paths under 250 characters; a deep build folder runs out of room
+        // (seen at 150 characters: XenonRecomp's xxHash objects).
+        let depth = paths.work.as_os_str().len();
+        if depth > 110 {
+            tools.problems.push(format!(
+                "the build folder's path is {depth} characters long ({}); keep it under 110 (install, or put the portable launcher in a shorter folder)",
+                paths.work.display()
+            ));
+        }
+        if !paths.xex_unpack().is_file() {
+            tools.problems.push(format!("the source tree has no {}", paths.xex_unpack().display()));
+        }
+        let free = crate::diag::free_space(&paths.work).unwrap_or(u64::MAX);
+        if free < crate::step2::BUILD_SPACE / 2 && !paths.port().is_dir() {
+            tools.problems.push(format!("only {} GB free on the build drive", free >> 30));
+        }
+        if tools.problems.is_empty() { Ok(None) } else { Err(io::Error::other(tools.problems.join("; "))) }
+    });
+    let env = tools.env.clone();
+    let cmake = tools.cmake.clone().unwrap_or_default();
+    let cmd = |exe: &Path| {
+        let mut c = Command::new(exe);
+        c.env_clear().envs(&env);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        c
+    };
+
+    step!(1, extract(&mut r, paths, copy).map(|wrote| (!wrote).then(|| "already there".to_string())));
+
+    step!(2, {
+        if paths.xex().is_file() && sha256_file(&paths.xex()).ok().as_deref() == Some(UNPACKED_XEX_SHA256) {
+            Ok(Some("already there".into()))
+        } else {
+            let xex_in = paths.game_dir().join("default.xex");
+            let python = tools.python.clone().unwrap_or_default();
+            let mut c = cmd(&python);
+            if python.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("py")) {
+                c.arg("-3");
+            }
+            r.run(2, c.arg("-I").arg(paths.xex_unpack()).arg(&xex_in).arg(paths.xex()), &|_| None)
+                .and_then(|_| sha256_file(&paths.xex()))
+                .and_then(|h| if h == UNPACKED_XEX_SHA256 { Ok(None) } else { Err(io::Error::other(format!("default_unpacked.xex has SHA-256 {h}, not phase0's"))) })
+        }
+    });
+
+    step!(3, {
+        if paths.xenonrecomp_exe().is_file() {
+            Ok(Some("already built".into()))
+        } else {
+            let dir = paths.work.join("xenonrecomp");
+            r.run(
+                3,
+                cmd(&cmake)
+                    .arg("-S")
+                    .arg(paths.source.join("tools").join("XenonRecomp"))
+                    .arg("-B")
+                    .arg(&dir)
+                    .args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"])
+                    .args(compilers()),
+                &|_| None,
+            )
+            .and_then(|_| r.run(3, cmd(&cmake).arg("--build").arg(&dir).args(["--target", "XenonRecomp"]), &ninja_progress))
+            .map(|_| None)
+        }
+    });
+
+    step!(4, {
+        let mapping = paths.recomp().join("ppc_func_mapping.cpp");
+        let config_src = paths.source.join("tools").join(paths.game).join("config.toml");
+        let tables = paths.source.join("tools").join(paths.game).join("switch_tables.toml");
+        if mapping.is_file() && newer(&mapping, &config_src) && newer(&mapping, &tables) && newer(&mapping, &paths.xex()) {
+            Ok(Some("already recompiled".into()))
+        } else {
+            let _ = fs::remove_dir_all(paths.recomp());
+            fs::create_dir_all(paths.recomp())
+                .and_then(|_| write_recomp_config(paths))
+                .and_then(|config| {
+                    let header = paths.source.join("tools").join("XenonRecomp").join("XenonUtils").join("ppc_context.h");
+                    r.run(4, cmd(&paths.xenonrecomp_exe()).arg(&config).arg(header).current_dir(paths.source.join("tools")), &|_| None)
+                })
+                .and_then(|_| if mapping.is_file() { Ok(None) } else { Err(io::Error::other("XenonRecomp wrote no ppc_func_mapping.cpp")) })
+        }
+    });
+
+    step!(5, {
+        let slash = |p: &Path| p.display().to_string().replace('\\', "/");
+        r.run(
+            5,
+            cmd(&cmake).arg("-S").arg(&paths.source).arg("-B").arg(paths.port()).args([
+                "-G",
+                "Ninja",
+                compilers()[0],
+                compilers()[1],
+                "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+                &format!("-DBK_DATA_DIR={}", slash(&paths.data())),
+                &format!("-DBK_RECOMP_DIR={}", slash(&paths.recomp())),
+            ]),
+            &|_| None,
+        )
+        .map(|_| None)
+    });
+
+    step!(6, r.run(6, cmd(&cmake).arg("--build").arg(paths.port()), &ninja_progress).map(|_| None));
+
+    step!(7, {
+        fs::create_dir_all(paths.profile.join("config")).and_then(|_| fs::create_dir_all(paths.profile.join("saves"))).and_then(|_| {
+            r.run(
+                7,
+                cmd(&paths.game_exe())
+                    .arg(paths.xex())
+                    .arg("--game-dir")
+                    .arg(paths.game_dir())
+                    .arg("--config-dir")
+                    .arg(paths.profile.join("config"))
+                    .arg("--save-dir")
+                    .arg(paths.profile.join("saves"))
+                    .args(["--mute", "--prebuild-shaders"])
+                    .current_dir(paths.port().join("runtime")),
+                &prebuild_progress,
+            )
+            .map(|_| None)
+        })
+    });
+
+    // The upscaler modules' files, kept so the Tools page can take them away and put them back.
+    if let Err(e) = crate::modules::capture(&paths.port().join("runtime"), &paths.work) {
+        r.line(&format!("warning: modules not kept: {e}"));
+    }
+    let _ = fs::write(paths.work.join("build.ok"), format!("source = {}\ncopy = {}\nfinished = {stamp}\n", paths.source.display(), copy.path.display()));
+    r.line("Build finished.");
+    Ok(log_path)
+}
+
+/// The build's own mods folder (the PC Settings menu package).
+pub fn built_mods(paths: &Paths) -> PathBuf {
+    paths.port().join("runtime").join("mods")
+}
+
+/// Starts the game with a profile's folders (setup::game_args), logging to `log`. The caller
+/// assembles the profile's active-mods folder first (mods::assemble).
+pub fn launch(paths: &Paths, profile_args: &[String], log: &Path) -> io::Result<Child> {
+    Command::new(paths.game_exe())
+        .arg(paths.xex())
+        .arg("--game-dir")
+        .arg(paths.game_dir())
+        .args(profile_args)
+        .arg("--log")
+        .arg(log)
+        .current_dir(paths.port().join("runtime"))
+        .spawn()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_lines() {
+        assert_eq!(ninja_progress("[12/48] Building CXX object x.obj"), Some(0.25));
+        assert_eq!(ninja_progress("[not a count]"), None);
+        assert_eq!(ninja_progress("-- Configuring done"), None);
+        assert_eq!(prebuild_progress("[   3.2238] [GPU   ] INFO  Shader prebuild progress: 106 of 424"), Some(0.25));
+        assert_eq!(prebuild_progress("Shader prebuild: 108 pixel shaders"), None);
+    }
+
+    #[test]
+    fn hashes_are_whole() {
+        // docs/phase0.md, default_unpacked.xex
+        assert_eq!(UNPACKED_XEX_SHA256.len(), 64);
+        assert!(UNPACKED_XEX_SHA256.starts_with("E56BC0089E9614A03D1BC9"));
+        for f in crate::manifest::FILES.iter() {
+            assert_eq!(f.sha256.len(), 64, "{}", f.path);
+        }
+    }
+
+    #[test]
+    fn overall_share() {
+        assert_eq!(overall(0, 0.0), 0.0);
+        assert!((overall(7, 1.0) - 1.0).abs() < 1e-6);
+        assert!(overall(6, 0.5) > overall(5, 1.0));
+    }
+
+    #[test]
+    fn recomp_config_gets_absolute_paths() {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let work = std::env::temp_dir().join("bk_launcher_pipeline_config");
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        let paths = Paths { source: source.clone(), work: work.clone(), profile: work.join("p"), logs: work.join("logs"), game: DEFAULT_GAME };
+        let config = write_recomp_config(&paths).unwrap();
+        let text = fs::read_to_string(config).unwrap();
+        assert!(text.contains("file_path = \"data/default_unpacked.xex\""));
+        assert!(text.contains("out_directory_path = \"recomp\""));
+        assert!(text.contains("switch_table_file_path = \"switch_tables.toml\""));
+        assert!(work.join("switch_tables.toml").is_file());
+        assert!(paths.xex().starts_with(&work) && paths.recomp().starts_with(&work), "both inside the config's folder");
+        assert!(!text.contains("../source"), "no path into the repository's own source folder");
+        // Everything else is kept.
+        let original = fs::read_to_string(source.join("tools").join(DEFAULT_GAME).join("config.toml")).unwrap();
+        assert_eq!(text.lines().count(), original.lines().count());
+    }
+
+    #[test]
+    fn this_pc_has_the_tools() {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let tools = find_tools(&source);
+        eprintln!("{:?} {:?} {:?} {:?} {:?} problems {:?}", tools.vcvars, tools.clang_cl, tools.cmake, tools.ninja, tools.python, tools.problems);
+        if std::env::var_os("BK_DUMP_DIR").is_some() {
+            assert!(tools.problems.is_empty(), "{:?}", tools.problems);
+        }
+    }
+}

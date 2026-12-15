@@ -1,0 +1,32 @@
+# XenonRecomp config for Big Bumpin' (`bigbumpin`). Paths are relative to this file (XenonRecomp joins
+# them as text: keep them relative, CLAUDE.md §5). Every address below must be found in this
+# title's own image (docs/phase0.md); none is carried over from Condemned 2 or from another
+# title in the trilogy.
+
+[main]
+file_path = "../../source/bigbumpin/default_unpacked.xex"   # local only, git-ignored
+# Title update: none on the disc (docs/phase0.md), so no patch_file_path / patched_file_path.
+out_directory_path = "../../recomp/bigbumpin/generated"     # local only, git-ignored
+switch_table_file_path = "switch_tables.toml"        # XenonAnalyse output
+
+# Optimizations stay OFF until a recompilation runs correctly.
+# skip_lr = true
+# skip_msr = true
+# ctr_as_local = true
+# xer_as_local = true
+# reserved_as_local = true
+# cr_as_local = true
+# non_argument_as_local = true
+# non_volatile_as_local = true
+
+# Register save/restore helpers (tools/find_helpers.py on this title's image): TBD in Phase 0.
+# savegprlr_14_address =
+# restgprlr_14_address =
+# savefpr_14_address   =
+# restfpr_14_address   =
+# savevmx_14_address   =
+# restvmx_14_address   =
+# savevmx_64_address   =
+# restvmx_64_address   =
+# longjmp_address      =
+# setjmp_address       =
