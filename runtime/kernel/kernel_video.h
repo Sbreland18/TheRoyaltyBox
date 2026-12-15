@@ -23,6 +23,10 @@ namespace Video
     using SwapHandler = std::function<void(const SwapInfo&)>;
     void SetSwapHandler(SwapHandler handler);
 
+    // The command processor's state (ring pointers, fences, a WAIT_REG_MEM in progress, the
+    // last packets), for the watchdog report.
+    void LogGpuState();
+
     // Profiling (--frame-log): every 10 s the command-processor thread logs how its time went:
     // executing packets (translating and recording draws), stalled in WAIT_REG_MEM, and idle
     // with the ring empty (Phase 4 milestone 9).

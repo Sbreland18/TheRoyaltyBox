@@ -1637,7 +1637,14 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
     if (lx1 <= lx0 || ly1 <= ly0)
         return; // VERIFIED_NOOP: an empty resolve rectangle copies nothing.
     const Rhi::Rect rect{lx0, ly0, lx1, ly1};
-    const uint32_t pitch = dest_pitch & 0x3FFF, height = (dest_pitch >> 16) & 0x3FFF;
+    // Vertical predicated tiling (the BK titles, round 15): each band of a frame is resolved
+    // with the window offset moved up (0,-192 ...) and RB_COPY_DEST_BASE moved down by as many
+    // rows, with RB_COPY_DEST_PITCH's height cut by them (1280x720, 528, 336, 144). The base
+    // below undoes the move, so the texture starts at the frame's top: its height is the
+    // destination's plus the rows the base was moved. Sized by the band alone, the texture
+    // was remade (and cleared) for every band and ended as the last band's 1280x144.
+    const uint32_t dest_height = (dest_pitch >> 16) & 0x3FFF;
+    const uint32_t pitch = dest_pitch & 0x3FFF, height = dest_height == 0 ? 0 : dest_height + uint32_t(std::max(0, -wy));
     // A full-size resolve of a scene drawn at the render resolution (see ScaledDraw) reads and
     // clears the scaled rectangle; the destination texture stays logical-size.
     const bool scaled = m_scaled && m_scaled_drawn && !m_scene_resolved && pitch == RenderWidth() && height == RenderHeight();

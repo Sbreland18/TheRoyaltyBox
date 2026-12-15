@@ -22,6 +22,7 @@
 #include "guest_memory.h"
 #include "imports.h"
 #include "kernel_objects.h"
+#include "kernel_video.h"
 #include "vfs.h"
 #include "host_os.h"
 #include "log.h"
@@ -292,6 +293,7 @@ void Runner::ReportTimeoutAndExit()
 {
     LogContext("Watchdog: guest main thread still running after timeout (hang or main loop?)");
     Kernel::LogAllThreads();
+    Video::LogGpuState();
     for (const std::string& spec : g_dumps)
     {
         const char* s = spec.c_str();

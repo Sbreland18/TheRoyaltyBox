@@ -128,6 +128,13 @@ namespace
     Video::SwapHandler g_swap_handler; // set before the title starts, read-only afterwards
     Video::CommandSink* g_sink = nullptr; // likewise
     std::atomic<uint64_t> g_swaps_issued{0}; // VdSwap calls
+    // Command processor state for the watchdog report (Video::LogGpuState).
+    std::atomic<uint32_t> g_cp_rptr{0};
+    std::atomic<uint32_t> g_cp_wait_info{0}, g_cp_wait_address{0}, g_cp_wait_reference{0}, g_cp_wait_mask{0};
+    std::atomic<bool> g_cp_waiting{false};
+    std::mutex g_cp_recent_mutex;
+    std::array<std::array<uint32_t, 4>, 16> g_cp_recent{}; // last packets (header, d0, d1, d2), oldest first after rotation
+    uint32_t g_cp_recent_next = 0;
     Video::SwapIssuedHandler g_swap_issued_handler;
 
     // Scene cameras of the last frames, by frame number (slot = frame % size). The game thread
@@ -281,6 +288,9 @@ namespace
                                                           .count());
                 }
             } account{start};
+            g_cp_wait_info = wait_info, g_cp_wait_address = address, g_cp_wait_reference = reference, g_cp_wait_mask = mask;
+            g_cp_waiting = true;
+            struct Done { ~Done() { g_cp_waiting = false; } } done;
             bool warned = false;
             while (g_gpu_running.load())
             {
@@ -354,6 +364,11 @@ namespace
         {
             const uint32_t h = rd(at);
             recent[recent_next++ % recent.size()] = {h, rd(at + 1), rd(at + 2), rd(at + 3)};
+            if ((h >> 30) == 3 || depth == 0)
+            {
+                std::lock_guard lock(g_cp_recent_mutex);
+                g_cp_recent[g_cp_recent_next++ % g_cp_recent.size()] = {h, rd(at + 1), rd(at + 2), rd(at + 3)};
+            }
             switch (h >> 30)
             {
             case 0:
@@ -391,7 +406,7 @@ namespace
                 else
                 {
                     if (++indirect_buffers <= 32)
-                        LOG_GPU(INFO, "null GPU: indirect buffer #%llu physical 0x%08X (guest 0x%08X), %u dwords, depth %d",
+                        LOG_GPU(INFO, "GPU: indirect buffer #%llu physical 0x%08X (guest 0x%08X), %u dwords, depth %d",
                                 static_cast<unsigned long long>(indirect_buffers), phys, guest, size, depth);
                     if (depth == 0 && g_sink != nullptr)
                         ScanForShaders(guest, size, 0);
@@ -583,6 +598,7 @@ namespace
                     const uint32_t size = gpu.ExecutePacket(
                         [&](uint32_t k) { return GuestMemory::Read32(ring + 4 * (k & (ring_dwords - 1))); }, rptr, 0);
                     rptr = (rptr + size) & (ring_dwords - 1);
+                    g_cp_rptr.store(rptr, std::memory_order_relaxed);
                     if (writeback != 0)
                         GuestMemory::Write32(writeback, rptr);
                 }
@@ -821,6 +837,32 @@ PPC_FUNC(__imp__VdSwap)
     if (g_swap_issued_handler)
         g_swap_issued_handler(n);
     ctx.r3.u64 = 0;
+}
+
+void Video::LogGpuState()
+{
+    uint32_t ring_phys, ring_log2;
+    {
+        std::lock_guard lock(g_mutex);
+        ring_phys = g_ring_phys;
+        ring_log2 = g_ring_size_log2;
+    }
+    const uint32_t ring_dwords = ring_log2 != 0 ? 1u << (ring_log2 + 1) : 0;
+    LOG_GPU(ERROR, "GPU state: ring physical 0x%08X (%u dwords), read pointer %u, write pointer %u, %llu fences, %llu vblanks, %llu swaps issued",
+            ring_phys, ring_dwords, g_cp_rptr.load(), ring_dwords != 0 ? GuestMemory::Read32(kRegCpRbWptr) & (ring_dwords - 1) : 0,
+            static_cast<unsigned long long>(g_fences.load()), static_cast<unsigned long long>(g_vblanks.load()),
+            static_cast<unsigned long long>(g_swaps_issued.load()));
+    if (g_cp_waiting.load())
+        LOG_GPU(ERROR, "  in WAIT_REG_MEM %08X on %s 0x%08X (ref %08X mask %08X)", g_cp_wait_info.load(),
+                (g_cp_wait_info.load() & 0x10) != 0 ? "memory" : "register", g_cp_wait_address.load(), g_cp_wait_reference.load(),
+                g_cp_wait_mask.load());
+    std::lock_guard lock(g_cp_recent_mutex);
+    for (uint32_t k = 0; k < g_cp_recent.size(); k++)
+    {
+        const auto& r = g_cp_recent[(g_cp_recent_next + k) % g_cp_recent.size()];
+        if (r[0] != 0)
+            LOG_GPU(ERROR, "  recent packet: %08X %08X %08X %08X", r[0], r[1], r[2], r[3]);
+    }
 }
 
 void Video::SetSwapHandler(SwapHandler handler)
