@@ -137,7 +137,6 @@ namespace
         {"NtCreateIoCompletion", STATUS_NOT_IMPLEMENTED},
         {"NtSetIoCompletion", STATUS_NOT_IMPLEMENTED},
         {"NtRemoveIoCompletion", STATUS_NOT_IMPLEMENTED},
-        {"NtQueueApcThread", STATUS_NOT_IMPLEMENTED},
         {"ObOpenObjectByPointer", STATUS_NOT_IMPLEMENTED},
         {"NtQueryVolumeInformationFile", STATUS_NOT_IMPLEMENTED},
         {"XexLoadImage", STATUS_NOT_IMPLEMENTED},

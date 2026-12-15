@@ -923,13 +923,15 @@ PPC_FUNC(__imp__XamLoaderGetLaunchData)
 // void XamLoaderTerminateTitle() and XamLoaderLaunchTitle(path, flags): the title leaves for
 // the dashboard or another executable, which on the PC means the program ends. Callers: the
 // XAPI start-up checks in sub_82173F18 (region / media) and sub_82B5B1D8 (after the dirty-disc
-// message). Logged, then a normal exit.
+// message; Condemned 2 call sites). Logged, then exit code 6 ("the title quit to the dashboard"),
+// so a boot test that ends here fails instead of passing with 0 (both Big Bumpin' and Sneak
+// King did this during their first boots).
 PPC_FUNC(__imp__XamLoaderTerminateTitle)
 {
     (void)base;
     IMPORT_ENTER(XamLoaderTerminateTitle);
     LOG_KERNEL(ERROR, "XamLoaderTerminateTitle: the title asked to exit (lr=%08X)", uint32_t(ctx.lr));
-    Kernel::EndProcess(0);
+    Kernel::EndProcess(6);
 }
 
 PPC_FUNC(__imp__XamLoaderLaunchTitle)
@@ -938,5 +940,5 @@ PPC_FUNC(__imp__XamLoaderLaunchTitle)
     IMPORT_ENTER(XamLoaderLaunchTitle);
     LOG_KERNEL(ERROR, "XamLoaderLaunchTitle(%08X, flags %08X): the title asked to launch another executable; exiting (lr=%08X)",
                ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr));
-    Kernel::EndProcess(0);
+    Kernel::EndProcess(6);
 }

@@ -166,6 +166,13 @@ namespace
         PPCContext* ctx = nullptr;
         std::function<void(PPCContext&, uint8_t*)> host_body; // runtime-driven thread (no guest entry)
         std::string name;
+        // User-mode APCs queued by NtQueueApcThread (guarded by g_dispatch), delivered on the
+        // thread itself at its next alertable wait, as on the console and in Xenia.
+        struct Apc
+        {
+            uint32_t routine = 0, context = 0, arg1 = 0, arg2 = 0;
+        };
+        std::vector<Apc> apcs;
     };
 
     std::mutex g_dispatch;
@@ -375,13 +382,26 @@ namespace
 
     // Wait for all (`wait_all`) or any of `objs`. Returns STATUS_WAIT_0 + index (any),
     // STATUS_SUCCESS (all) or STATUS_TIMEOUT. As Xenia's XObject::WaitMultiple.
-    uint32_t WaitObjects(const std::vector<std::shared_ptr<Object>>& objs, bool wait_all, uint32_t timeout_ptr)
+    constexpr uint32_t X_STATUS_USER_APC = 0x000000C0;
+    // Internal result of WaitObjects: an alertable wait found queued APCs (the caller delivers
+    // them, then returns X_STATUS_USER_APC).
+    constexpr uint32_t kWaitApcPending = 0xFFFFFFFFu;
+
+    bool ApcPendingLocked(bool alertable)
+    {
+        return alertable && t_thread != nullptr && !t_thread->apcs.empty();
+    }
+
+    uint32_t WaitObjects(const std::vector<std::shared_ptr<Object>>& objs, bool wait_all, uint32_t timeout_ptr,
+                         bool alertable = false)
     {
         const auto deadline = Deadline(timeout_ptr);
         std::unique_lock lock(g_dispatch);
         const uint32_t self = CurrentThreadIdLocked();
         for (;;)
         {
+            if (ApcPendingLocked(alertable))
+                return kWaitApcPending;
             if (wait_all)
             {
                 bool all = true;
@@ -416,9 +436,48 @@ namespace
         }
     }
 
-    uint32_t Wait(const std::shared_ptr<Object>& o, uint32_t timeout_ptr)
+    uint32_t Wait(const std::shared_ptr<Object>& o, uint32_t timeout_ptr, bool alertable = false)
     {
-        return WaitObjects({o}, true, timeout_ptr);
+        return WaitObjects({o}, true, timeout_ptr, alertable);
+    }
+
+    // Run the current thread's queued APCs (normal_routine(normal_context, arg1, arg2), as
+    // Xenia's XThread::DeliverAPCs) on this thread, outside g_dispatch. Returns how many ran.
+    size_t DeliverApcs(PPCContext& ctx, uint8_t* base)
+    {
+        size_t delivered = 0;
+        for (;;)
+        {
+            Thread::Apc apc;
+            {
+                std::lock_guard lock(g_dispatch);
+                if (t_thread == nullptr || t_thread->apcs.empty())
+                    return delivered;
+                apc = t_thread->apcs.front();
+                t_thread->apcs.erase(t_thread->apcs.begin());
+            }
+            LOG_KERNEL(TRACE, "APC %08X(%08X, %08X, %08X) on thread %u", apc.routine, apc.context, apc.arg1, apc.arg2,
+                       t_thread->id);
+            const uint64_t lr = ctx.lr, ctr = ctx.ctr.u64;
+            ctx.r3.u64 = apc.context;
+            ctx.r4.u64 = apc.arg1;
+            ctx.r5.u64 = apc.arg2;
+            ctx.ctr.u64 = apc.routine;
+            PPCFunc* fn = PPC_LOOKUP_FUNC(base, apc.routine);
+            fn(ctx, base);
+            ctx.lr = lr;
+            ctx.ctr.u64 = ctr;
+            delivered++;
+        }
+    }
+
+    // Finish an alertable wait: deliver APCs if the wait was cut short for them.
+    uint32_t FinishWait(uint32_t status, PPCContext& ctx, uint8_t* base)
+    {
+        if (status != kWaitApcPending)
+            return status;
+        DeliverApcs(ctx, base);
+        return X_STATUS_USER_APC;
     }
 
     // Returns the previous state, or -1 if `o` is not an event.
@@ -766,7 +825,6 @@ PPC_FUNC(__imp__KeResetEvent)
 // NtWaitForSingleObjectEx(u32 handle, u32 wait_mode, u32 alertable, u64* timeout)
 PPC_FUNC(__imp__NtWaitForSingleObjectEx)
 {
-    (void)base;
     IMPORT_ENTER(NtWaitForSingleObjectEx);
     auto o = FromHandle(ctx.r3.u32);
     if (o == nullptr)
@@ -775,13 +833,12 @@ PPC_FUNC(__imp__NtWaitForSingleObjectEx)
         ctx.r3.u64 = X_STATUS_INVALID_HANDLE;
         return;
     }
-    ctx.r3.u64 = Wait(o, ctx.r6.u32);
+    ctx.r3.u64 = FinishWait(Wait(o, ctx.r6.u32, ctx.r5.u32 != 0), ctx, base);
 }
 
 // KeWaitForSingleObject(void* object, u32 wait_reason, u32 processor_mode, u32 alertable, u64* timeout)
 PPC_FUNC(__imp__KeWaitForSingleObject)
 {
-    (void)base;
     IMPORT_ENTER(KeWaitForSingleObject);
     auto o = FromPointer(ctx.r3.u32);
     if (o == nullptr)
@@ -790,7 +847,7 @@ PPC_FUNC(__imp__KeWaitForSingleObject)
         ctx.r3.u64 = X_STATUS_INVALID_PARAMETER;
         return;
     }
-    ctx.r3.u64 = Wait(o, ctx.r7.u32);
+    ctx.r3.u64 = FinishWait(Wait(o, ctx.r7.u32, ctx.r6.u32 != 0), ctx, base);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1041,7 +1098,6 @@ PPC_FUNC(__imp__NtCancelTimer)
 // wait_type 0 = WaitAll, 1 = WaitAny.
 PPC_FUNC(__imp__KeWaitForMultipleObjects)
 {
-    (void)base;
     IMPORT_ENTER(KeWaitForMultipleObjects);
     std::vector<std::shared_ptr<Object>> objs;
     for (uint32_t i = 0; i < ctx.r3.u32; i++)
@@ -1056,14 +1112,13 @@ PPC_FUNC(__imp__KeWaitForMultipleObjects)
         }
         objs.push_back(std::move(o));
     }
-    ctx.r3.u64 = WaitObjects(objs, ctx.r5.u32 == 0, ctx.r9.u32);
+    ctx.r3.u64 = FinishWait(WaitObjects(objs, ctx.r5.u32 == 0, ctx.r9.u32, ctx.r8.u32 != 0), ctx, base);
 }
 
 // NtWaitForMultipleObjectsEx(u32 count, u32* handles, u32 wait_type, u32 wait_mode,
 //                            u32 alertable, u64* timeout)
 PPC_FUNC(__imp__NtWaitForMultipleObjectsEx)
 {
-    (void)base;
     IMPORT_ENTER(NtWaitForMultipleObjectsEx);
     std::vector<std::shared_ptr<Object>> objs;
     for (uint32_t i = 0; i < ctx.r3.u32; i++)
@@ -1078,7 +1133,7 @@ PPC_FUNC(__imp__NtWaitForMultipleObjectsEx)
         }
         objs.push_back(std::move(o));
     }
-    ctx.r3.u64 = WaitObjects(objs, ctx.r5.u32 == 0, ctx.r8.u32);
+    ctx.r3.u64 = FinishWait(WaitObjects(objs, ctx.r5.u32 == 0, ctx.r8.u32, ctx.r7.u32 != 0), ctx, base);
 }
 
 // NtDuplicateObject(u32 handle, u32* new_handle, u32 options): a new handle to the same
@@ -1276,15 +1331,65 @@ PPC_FUNC(__imp__ExTerminateThread)
 }
 
 // KeDelayExecutionThread(u32 processor_mode, u32 alertable, u64* interval)
+// An alertable delay returns X_STATUS_USER_APC after running queued APCs (the processor mode is
+// not checked, as in Xenia).
 PPC_FUNC(__imp__KeDelayExecutionThread)
 {
-    (void)base;
     IMPORT_ENTER(KeDelayExecutionThread);
+    const bool alertable = ctx.r4.u32 != 0;
     const auto deadline = Deadline(ctx.r5.u32);
-    if (!deadline || *deadline <= std::chrono::steady_clock::now())
-        std::this_thread::yield();
-    else
-        std::this_thread::sleep_until(*deadline);
+    bool apc = false;
+    {
+        std::unique_lock lock(g_dispatch);
+        if (alertable)
+        {
+            if (deadline)
+                g_dispatch_cv.wait_until(lock, *deadline, [&] { return ApcPendingLocked(true); });
+            else
+                g_dispatch_cv.wait(lock, [&] { return ApcPendingLocked(true); });
+            apc = ApcPendingLocked(true);
+        }
+    }
+    if (apc)
+    {
+        DeliverApcs(ctx, base);
+        ctx.r3.u64 = X_STATUS_USER_APC;
+        return;
+    }
+    if (!alertable)
+    {
+        if (!deadline || *deadline <= std::chrono::steady_clock::now())
+            std::this_thread::yield();
+        else
+            std::this_thread::sleep_until(*deadline);
+    }
+    ctx.r3.u64 = X_STATUS_SUCCESS;
+}
+
+// void NtQueueApcThread(u32 thread_handle, void* routine, void* context, void* arg1, void* arg2),
+// after Xenia (xboxkrnl_threading.cc, XThread::EnqueueApc): queue a user APC that runs
+// routine(context, arg1, arg2) on that thread at its next alertable wait. Big Bumpin'
+// (lr 0x820A98FC) and Sneak King (lr 0x820969D4) queue one to thread 2 during start-up;
+// failing it left a callback pointer 0 that another thread called.
+PPC_FUNC(__imp__NtQueueApcThread)
+{
+    (void)base;
+    IMPORT_ENTER(NtQueueApcThread);
+    auto t = std::dynamic_pointer_cast<Thread>(FromHandle(ctx.r3.u32));
+    if (t == nullptr || ctx.r4.u32 == 0)
+    {
+        LOG_KERNEL(ERROR, "NtQueueApcThread: bad thread %08X or routine %08X (lr=%08X)", ctx.r3.u32, ctx.r4.u32,
+                   uint32_t(ctx.lr));
+        ctx.r3.u64 = X_STATUS_INVALID_HANDLE;
+        return;
+    }
+    {
+        std::lock_guard lock(g_dispatch);
+        t->apcs.push_back({ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32});
+        g_dispatch_cv.notify_all();
+    }
+    LOG_KERNEL(INFO, "NtQueueApcThread: thread %u, routine %08X(%08X, %08X, %08X) (lr=%08X)", t->id, ctx.r4.u32,
+               ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, uint32_t(ctx.lr));
     ctx.r3.u64 = X_STATUS_SUCCESS;
 }
 
