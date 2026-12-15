@@ -291,20 +291,26 @@ bool CommandProcessor::RefreshGuestChunks(GuestBuffer& e, uint32_t buffer_size, 
             m_device->UploadBuffer(*e.buffer, run_offset, run.data(), uint32_t(run.size()));
         run.clear();
     };
+    // A draw that reads one or two small chunks (screen-space quads and rects) always hashes
+    // them in full: titles rewrite such vertices between draws of one frame in a place whose
+    // first contents each frame are the same, so the chunk never looked dynamic and later draws
+    // reused the first draw's vertices (BlitzWare's band clears and movie composites).
+    const bool small_draw = last - std::min(first, last) < 2;
     for (uint32_t c = first; c <= last; c++)
     {
         GuestBuffer::Chunk& k = e.chunks[c];
-        if (k.uploaded && !k.dynamic && k.checked_frame == m_frames)
+        const ChunkSource src = source(c);
+        const bool always = small_draw && src.bytes <= 4096;
+        if (k.uploaded && !k.dynamic && k.checked_frame == m_frames && !always)
         {
             flush();
             continue;
         }
-        const ChunkSource src = source(c);
         k.checked_frame = m_frames;
         // A chunk never seen to change: sampled hash each frame, full hash every
         // kFullCheckFrames frames (as guest textures).
         const uint64_t sampled = SampledHash(src.data, src.bytes, 4);
-        if (k.uploaded && !k.dynamic && sampled == k.sampled && m_frames < k.full_frame + kFullCheckFrames)
+        if (k.uploaded && !k.dynamic && !always && sampled == k.sampled && m_frames < k.full_frame + kFullCheckFrames)
         {
             flush();
             continue;
