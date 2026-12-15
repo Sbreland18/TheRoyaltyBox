@@ -1398,7 +1398,7 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
     // red/blue swap stored them swapped in memory.
     // Resolves keep 8_8_8_8 copies, also of the 16-bit and float destinations (Resolve): a
     // fetch of the resolved address in any of those formats samples that copy.
-    const bool resolved_format = format == 6 || format == 7 || format == 26 || format == 32 || format == 50;
+    const bool resolved_format = format == 6 || format == 7 || format == 26 || format == 29 || format == 32 || format == 50;
     const auto resolved = m_resolved.find(base & 0x1FFFFFFF);
     if (resolved != m_resolved.end() && resolved_format && kind == 0)
     {
@@ -1727,7 +1727,12 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
     if (pitch == 0 || height == 0)
         return; // VERIFIED_NOOP: an empty destination receives nothing.
     const int32_t ex0 = lx0 + wx, ey0 = ly0 + wy;
-    const uint32_t base = (R(RB_COPY_DEST_BASE) + uint32_t(Tiled2D(ex0, ey0, pitch_aligned, 2) - Tiled2D(lx0, ly0, pitch_aligned, 2))) &
+    // Bytes per texel of the destination (log2): 8 for the 16_16_16_16 formats (Big Bumpin's
+    // HDR scene: its 640x480 tiles land 0x28000 / 0x4B0000 apart), 4 otherwise.
+    const uint32_t dest_format = (dest_info >> 7) & 0x3F;
+    const uint32_t dest_log2_bpp = !depth && (dest_format == 26 || dest_format == 32) ? 3 : 2;
+    const uint32_t base = (R(RB_COPY_DEST_BASE) + uint32_t(Tiled2D(ex0, ey0, pitch_aligned, dest_log2_bpp) -
+                                                           Tiled2D(lx0, ly0, pitch_aligned, dest_log2_bpp))) &
                           0x1FFFFFFF;
 
     ResolvedTexture& rt = m_resolved[base];
