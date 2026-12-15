@@ -19,14 +19,16 @@ switch_table_file_path = "switch_tables.toml"        # XenonAnalyse output
 # non_argument_as_local = true
 # non_volatile_as_local = true
 
-# Register save/restore helpers (tools/find_helpers.py on this title's image): TBD in Phase 0.
-# savegprlr_14_address =
-# restgprlr_14_address =
-# savefpr_14_address   =
-# restfpr_14_address   =
-# savevmx_14_address   =
-# restvmx_14_address   =
-# savevmx_64_address   =
-# restvmx_64_address   =
+# Register save/restore helpers (tools/find_helpers.py on this title's own
+# default_unpacked.xex, full instruction sequence matched, 2026-12-15).
+savegprlr_14_address = 0x82553A40
+restgprlr_14_address = 0x82553A90
+savefpr_14_address   = 0x82554080
+restfpr_14_address   = 0x825540CC
+savevmx_14_address   = 0x82559400
+restvmx_14_address   = 0x82559698
+savevmx_64_address   = 0x82559494
+restvmx_64_address   = 0x8255972C
+# longjmp_address / setjmp_address: not searched by find_helpers.py yet (TBD).
 # longjmp_address      =
 # setjmp_address       =
