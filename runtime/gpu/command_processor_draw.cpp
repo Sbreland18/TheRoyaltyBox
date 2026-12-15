@@ -686,12 +686,40 @@ bool CommandProcessor::CpuGeometry(uint32_t opcode, const uint32_t* data, uint32
     Rhi::PipelineDesc& desc = g.desc;
     for (const auto& f : vs.translation.vertex_fetches)
     {
-        const Rhi::Format format = VertexFormat(f);
+        const Rhi::Format format = f.expAdjust == 0 ? VertexFormat(f) : Rhi::Format::Unknown;
         if (format == Rhi::Format::Unknown)
         {
-            LogOnce("Vertex format %u%s%s (VS %016llX) is not supported yet", f.format, f.isSigned ? " signed" : "",
-                    f.isInteger ? " integer" : "", static_cast<unsigned long long>(m_vs));
-            return false;
+            // Converted on the CPU to a float4 stream of its own, as GpuGeometry's converted
+            // streams (Sneak King's alpha-blended quad lists fetch k_8_8_8_8 signed integer).
+            const uint32_t element_bytes = VertexElementBytes(f.format);
+            const uint32_t d0 = R(Reg::FETCH_CONSTANTS + 2 * f.fetchConstant), d1 = R(Reg::FETCH_CONSTANTS + 2 * f.fetchConstant + 1);
+            const uint32_t phys = (d0 & ~3u) & 0x1FFFFFFF, size = ((d1 >> 2) & 0xFFFFFF) * 4;
+            const uint32_t stride = f.stride * 4, offset = f.offset * 4;
+            const uint8_t* src = (d0 & 3) == 3 ? PhysicalRange(phys, size) : nullptr;
+            if (element_bytes == 0 || src == nullptr || uint64_t(offset) + element_bytes > size)
+            {
+                LogOnce("Vertex format %u%s%s (VS %016llX) is not supported yet", f.format, f.isSigned ? " signed" : "",
+                        f.isInteger ? " integer" : "", static_cast<unsigned long long>(m_vs));
+                return false;
+            }
+            Stream converted;
+            converted.fetch_constant = ~0u; // never shared with a raw stream
+            converted.stride = stride == 0 ? 0 : 16;
+            const uint32_t capacity = stride == 0 ? 1 : (size - offset - element_bytes) / stride + 1;
+            converted.data.resize(size_t(capacity) * 16);
+            for (uint32_t v = 0; v < capacity; v++)
+            {
+                float value[4];
+                if (!ConvertVertexElement(f, src + size_t(v) * stride + offset, d1 & 3, value))
+                {
+                    LogOnce("Vertex format %u could not be converted", f.format);
+                    return false;
+                }
+                memcpy(converted.data.data() + size_t(v) * 16, value, 16);
+            }
+            desc.elements.push_back({f.usageIndex, Rhi::Format::R32G32B32A32_FLOAT, uint32_t(streams.size()), 0});
+            streams.push_back(std::move(converted));
+            continue;
         }
         auto it = std::find_if(streams.begin(), streams.end(), [&](const Stream& s) { return s.fetch_constant == f.fetchConstant; });
         if (it == streams.end())

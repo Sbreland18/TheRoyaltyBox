@@ -888,8 +888,8 @@ endif() # BK_FIRST_INSTANCE
 # Per-title game tests. They run the real title, so they need the local game data
 # (source/<game>/default_unpacked.xex and source/<game>/game, never committed); without it the
 # runner exits with 77 and ctest reports the tests as skipped. Every test uses scratch save, mods
-# and config folders under the build tree (CLAUDE.md §2). Title-screen and level checks (swap
-# numbers, menu presses, colour thresholds) are measured on each title in Phase 2.
+# and config folders under the build tree (CLAUDE.md §2). The render checks' swap numbers, menu presses and colour
+# thresholds were measured on each title in Phase 2.
 set(BK_XEX "${BK_DATA_DIR}/default_unpacked.xex")
 set(BK_GAME_DIR "${BK_DATA_DIR}/game") # tools/gdf_extract.py output (docs/phase0.md)
 set(BK_TEST_SAVE_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save")
@@ -940,6 +940,87 @@ if(TARGET ${BK_GAME_NAME}Recomp)
         SKIP_RETURN_CODE 77
         TIMEOUT 120
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+
+    # Render checks (Phase 2, docs/phase2-first-frame.md). Swap numbers and press scripts were
+    # measured on each title's own runs (RTX 5090, D3D12 twice + Vulkan once, about 30 swaps/s):
+    # the title screen with no input, then the first arena / level / race reached through the
+    # front end with an empty save folder. Measured values were 83-99 % lit and over 100,000
+    # colours; the legal screens are ~1 % lit and Sneak King's NEW GAME / CONTINUE GAME menu
+    # (what an old save gives) is 42 % lit, so the thresholds below tell them apart.
+    set(BK_TITLE_SWAP_bigbumpin 800)        # BIG BUMPIN' marquee, Press START
+    set(BK_TITLE_SWAP_pocketbikeracer 1000) # attract video with the logo and PRESS START
+    set(BK_TITLE_SWAP_sneakking 3200)       # SNEAK KING title screen after the intro movie
+    # Big Bumpin': Start starts the transition video and the first A only skips it; A picks
+    # SINGLE PLAYER; on that screen (cursor on CHARACTERS) Up, Left reach RIDES; A, A pick
+    # The Broiler (Last Man Standing). The countdown runs at about swaps 1550-1800. The D-pad
+    # is pressed only once the Single Player screen shows (Up on the main menu reaches
+    # CREATE CHARACTER, a second executable).
+    set(BK_LEVEL_PRESSES_bigbumpin Start@32 A@36 A@40 UP@44 LEFT@46 A@48 A@52 A@56)
+    set(BK_LEVEL_SWAP_bigbumpin 1650)
+    set(BK_LEVEL_PRESSES_pocketbikeracer Start@20)
+    foreach(t RANGE 25 69 4)
+        list(APPEND BK_LEVEL_PRESSES_pocketbikeracer A@${t})
+    endforeach()
+    set(BK_LEVEL_SWAP_pocketbikeracer 2600) # night car-park race, HUD up
+    set(BK_LEVEL_PRESSES_sneakking Start@25)
+    foreach(t RANGE 30 74 4)
+        list(APPEND BK_LEVEL_PRESSES_sneakking A@${t})
+    endforeach()
+    set(BK_LEVEL_SWAP_sneakking 1800)       # logging camp, minimap and Missions 0/20
+    set(BK_RENDER_MIN_COLOURS 50000)
+    set(BK_TITLE_MIN_LIT 60)
+    set(BK_LEVEL_MIN_LIT 75)
+
+    set(BK_TEST_CONFIG_VK_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_config_vulkan")
+    file(MAKE_DIRECTORY "${BK_TEST_CONFIG_VK_DIR}")
+    file(WRITE "${BK_TEST_CONFIG_VK_DIR}/graphics.ini" "Backend = vulkan\n")
+    set(BK_LEVEL_SAVE_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save_level")
+    set(BK_LEVEL_SAVE_VK_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save_level_vulkan")
+    set(BK_RENDER_COMMON --game-dir "${BK_GAME_DIR}" --mods-dir "${BK_TEST_MODS_DIR}" --mute --no-pause-unfocused --timeout 200)
+
+    add_test(NAME ${BK_GAME}_title_screen_renders
+        COMMAND ${BK_GAME_NAME}Recomp "${BK_XEX}" ${BK_RENDER_COMMON}
+                --save-dir "${BK_TEST_SAVE_DIR}" --config-dir "${BK_TEST_CONFIG_DIR}"
+                --log "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_title_screen.log"
+                --check-frame ${BK_TITLE_SWAP_${BK_GAME}}
+                --check-min-colours ${BK_RENDER_MIN_COLOURS} --check-min-lit ${BK_TITLE_MIN_LIT})
+    set_tests_properties(${BK_GAME}_title_screen_renders PROPERTIES
+        SKIP_RETURN_CODE 77
+        TIMEOUT 300
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+
+    # The level runs need an empty save folder each time (a save changes the menus).
+    add_test(NAME ${BK_GAME}_level_save_reset
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${BK_LEVEL_SAVE_DIR}" "${BK_LEVEL_SAVE_VK_DIR}")
+    set_tests_properties(${BK_GAME}_level_save_reset PROPERTIES FIXTURES_SETUP ${BK_GAME}_level_save)
+
+    set(BK_LEVEL_PRESS_ARGS)
+    foreach(p IN LISTS BK_LEVEL_PRESSES_${BK_GAME})
+        list(APPEND BK_LEVEL_PRESS_ARGS --press ${p})
+    endforeach()
+    foreach(variant d3d12 vulkan)
+        if(variant STREQUAL "vulkan")
+            set(test_name ${BK_GAME}_level_renders_vulkan)
+            set(save_dir "${BK_LEVEL_SAVE_VK_DIR}")
+            set(config_dir "${BK_TEST_CONFIG_VK_DIR}")
+        else()
+            set(test_name ${BK_GAME}_level_renders)
+            set(save_dir "${BK_LEVEL_SAVE_DIR}")
+            set(config_dir "${BK_TEST_CONFIG_DIR}")
+        endif()
+        add_test(NAME ${test_name}
+            COMMAND ${BK_GAME_NAME}Recomp "${BK_XEX}" ${BK_RENDER_COMMON}
+                    --save-dir "${save_dir}" --config-dir "${config_dir}"
+                    --log "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_${test_name}.log"
+                    ${BK_LEVEL_PRESS_ARGS}
+                    --check-frame ${BK_LEVEL_SWAP_${BK_GAME}}
+                    --check-min-colours ${BK_RENDER_MIN_COLOURS} --check-min-lit ${BK_LEVEL_MIN_LIT})
+        set_tests_properties(${test_name} PROPERTIES
+            SKIP_RETURN_CODE 77
+            TIMEOUT 300
+            FIXTURES_REQUIRED ${BK_GAME}_level_save
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    endforeach()
 endif()
 if(BK_FIRST_INSTANCE)
 
