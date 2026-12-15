@@ -138,6 +138,11 @@ public:
 
     // End of a frame (the swap packet): logs a summary for the first frames and when the
     // frame's draw/shader mix changes, then resets the per-frame counters.
+    // The swap's front buffer (Video::SwapInfo::frontbuffer_physical): the resolve to that
+    // address is the frame shown, rather than the frame's last resolve (a small target such as
+    // a 1280x144 strip can be resolved after the front buffer). 0, or an address nothing was
+    // resolved to: the last resolve, as before. Call before EndFrame.
+    void SetSwapFrontBuffer(uint32_t physical);
     void EndFrame(uint64_t swap_index);
 
     // The texture the title last resolved its frame to (nullptr before the first resolve), or
@@ -193,6 +198,7 @@ private:
     // constants: s{n}_Texture2D/3D/CubeDescriptorIndex).
     uint32_t BindTexture(uint32_t fetch_constant, uint32_t& sampler, uint32_t& kind);
     void LogOnce(const char* format, ...);
+    static void ExpandPacked16(uint32_t format, std::vector<uint8_t>& texels);
 
     struct GuestBuffer
     {

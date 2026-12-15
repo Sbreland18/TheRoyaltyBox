@@ -1343,6 +1343,27 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
     case 19: host_format = Rhi::Format::BC2_UNORM, log2_bpp = 4, block = 4; break; // k_DXT2_3
     case 20: host_format = Rhi::Format::BC3_UNORM, log2_bpp = 4, block = 4; break; // k_DXT4_5
     case 49: host_format = Rhi::Format::BC5_UNORM, log2_bpp = 4, block = 4; break; // k_DXN (Xenia: BC5)
+    // The rest as Xenia's D3D12 texture cache (d3d12_texture_cache.cc host_formats_): the
+    // _EXPAND formats are loaded as half floats; the first component is in the low bits.
+    case 7: host_format = Rhi::Format::R10G10B10A2_UNORM, log2_bpp = 2; break;      // k_2_10_10_10
+    case 24: host_format = Rhi::Format::R16_UNORM, log2_bpp = 1, components[1] = components[2] = components[3] = 0; break; // k_16
+    case 26: host_format = Rhi::Format::R16G16B16A16_UNORM, log2_bpp = 3; break;     // k_16_16_16_16
+    case 27: case 30: host_format = Rhi::Format::R16_FLOAT, log2_bpp = 1, components[1] = components[2] = components[3] = 0; break; // k_16_EXPAND, k_16_FLOAT
+    case 28: case 31: host_format = Rhi::Format::R16G16_FLOAT, log2_bpp = 2, components[2] = components[3] = 1; break; // k_16_16_EXPAND, k_16_16_FLOAT
+    case 29: case 32: host_format = Rhi::Format::R16G16B16A16_FLOAT, log2_bpp = 3; break; // k_16_16_16_16_EXPAND, k_16_16_16_16_FLOAT
+    case 36: host_format = Rhi::Format::R32_FLOAT, log2_bpp = 2, components[1] = components[2] = components[3] = 0; break; // k_32_FLOAT
+    case 37: host_format = Rhi::Format::R32G32_FLOAT, log2_bpp = 3, components[2] = components[3] = 1; break; // k_32_32_FLOAT
+    case 38: host_format = Rhi::Format::R32G32B32A32_FLOAT, log2_bpp = 4; break;     // k_32_32_32_32_FLOAT
+    case 50: host_format = Rhi::Format::R8G8B8A8_UNORM, log2_bpp = 2; break;         // k_8_8_8_8_AS_16_16_16_16
+    // 16-bit packed colours, expanded to 8_8_8_8 on upload (ExpandPacked16): the host formats
+    // with these layouts are optional on Vulkan, and Xenia swaps red and blue for them anyway.
+    case 3: // k_1_5_5_5
+    case 4: // k_5_6_5 (no alpha: the last component, blue, is replicated, as Xenia's RGBB)
+    case 15: // k_4_4_4_4
+        host_format = Rhi::Format::R8G8B8A8_UNORM, log2_bpp = 1;
+        if (format == 4)
+            components[3] = 2;
+        break;
     default:
         LogOnce("Texture format %u is not supported yet (sampled as black)", format);
         return 0;
@@ -1485,7 +1506,8 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
             // and material; --dump-textures writes it out (not a texture that keeps changing).
             const MaterialOverrides::Image* image = nullptr;
             gt.material = {};
-            if (z == 0 && dimension == 1 && m_materials.Active())
+            const bool packed16 = format == 3 || format == 4 || format == 15; // texels not yet expanded to host_format
+            if (z == 0 && dimension == 1 && m_materials.Active() && !packed16)
             {
                 const uint64_t identity = MaterialOverrides::Identity(host_format, blocks_w * block, blocks_h * block, texels.data(), texels.size());
                 if (!gt.dynamic)
@@ -1515,10 +1537,45 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
                 m_device->UploadTexture(*gt.texture, image->data.data(), image->row_pitch, 0);
                 break; // a 2D texture's replacement: its one slice
             }
-            m_device->UploadTexture(*gt.texture, texels.data(), blocks_w * bpp, z);
+            if (format == 3 || format == 4 || format == 15)
+            {
+                ExpandPacked16(format, texels);
+                m_device->UploadTexture(*gt.texture, texels.data(), blocks_w * 4, z);
+                texels.resize(size_t(blocks_w) * blocks_h * bpp); // the next slice's gather
+            }
+            else
+                m_device->UploadTexture(*gt.texture, texels.data(), blocks_w * bpp, z);
         }
     }
     return bound();
+}
+
+// 16-bit packed colour texels (little-endian after the endian swap) expanded in place to
+// 8_8_8_8, component 0 in the low bits as in Xenia's load shaders: k_1_5_5_5 (3) x 0-4, y 5-9,
+// z 10-14, w 15; k_5_6_5 (4) x 0-4, y 5-10, z 11-15, w = 1; k_4_4_4_4 (15) four nibbles.
+void CommandProcessor::ExpandPacked16(uint32_t format, std::vector<uint8_t>& texels)
+{
+    const size_t count = texels.size() / 2;
+    std::vector<uint8_t> out(count * 4);
+    auto scale = [](uint32_t v, uint32_t bits) { return uint8_t((v * 255u + ((1u << bits) - 1) / 2) / ((1u << bits) - 1)); };
+    for (size_t i = 0; i < count; i++)
+    {
+        const uint32_t v = uint32_t(texels[2 * i]) | uint32_t(texels[2 * i + 1]) << 8;
+        uint8_t* o = &out[4 * i];
+        switch (format)
+        {
+        case 3:
+            o[0] = scale(v & 0x1F, 5), o[1] = scale((v >> 5) & 0x1F, 5), o[2] = scale((v >> 10) & 0x1F, 5), o[3] = (v >> 15) != 0 ? 255 : 0;
+            break;
+        case 4:
+            o[0] = scale(v & 0x1F, 5), o[1] = scale((v >> 5) & 0x3F, 6), o[2] = scale((v >> 11) & 0x1F, 5), o[3] = 255;
+            break;
+        default:
+            o[0] = scale(v & 0xF, 4), o[1] = scale((v >> 4) & 0xF, 4), o[2] = scale((v >> 8) & 0xF, 4), o[3] = scale((v >> 12) & 0xF, 4);
+            break;
+        }
+    }
+    texels = std::move(out);
 }
 
 // Resolve (eDRAM mode copy): the rectangle is the bounding box of the draw's rectangle-list

@@ -505,7 +505,17 @@ namespace
                 break;
             case PM4_RUNTIME_SWAP:
                 if (rd(at + 1) == kSwapMagic && g_swap_handler)
-                    g_swap_handler(Video::SwapInfo{rd(at + 2)});
+                {
+                    Video::SwapInfo info;
+                    info.index = rd(at + 2);
+                    if (n >= 4)
+                    {
+                        info.frontbuffer_physical = rd(at + 3);
+                        info.width = rd(at + 4) >> 16;
+                        info.height = rd(at + 4) & 0xFFFF;
+                    }
+                    g_swap_handler(info);
+                }
                 break;
             case PM4_ME_INIT:
             case PM4_NOP:
@@ -653,9 +663,17 @@ namespace
         bool expected = false;
         if (g_gpu_running.compare_exchange_strong(expected, true))
         {
-            Kernel::StartRuntimeThread("null GPU command processor (PM4 side effects)", NullGpuThread);
-            Kernel::StartRuntimeThread("null GPU 60 Hz vblank", VblankThread);
-            LOG_GPU(WARN, "Null GPU started: nothing is rendered in the headless runner");
+            // The same PM4 front end serves both runners: with a command sink (the windowed
+            // runner's renderer) the drawing packets go to it; without one (headless) only
+            // their CPU-visible side effects run.
+            const bool rendering = g_sink != nullptr;
+            Kernel::StartRuntimeThread(rendering ? "GPU command processor (PM4)" : "null GPU command processor (PM4 side effects)",
+                                       NullGpuThread);
+            Kernel::StartRuntimeThread("GPU 60 Hz vblank", VblankThread);
+            if (rendering)
+                LOG_GPU(INFO, "GPU command processor started: drawing packets go to the renderer");
+            else
+                LOG_GPU(WARN, "Null GPU started: nothing is rendered in the headless runner");
         }
     }
 }
@@ -761,15 +779,44 @@ PPC_FUNC(__imp__VdSwap)
     constexpr uint32_t kType2Nop = 0x80000000;
     const uint32_t buffer = ctx.r3.u32;
     const uint64_t n = g_swaps_issued.fetch_add(1) + 1;
-    // Type-3 header: count field = data dwords - 1, so 2 data dwords -> 1.
-    GuestMemory::Write32(buffer, 0xC0000000u | (1u << 16) | (PM4_RUNTIME_SWAP << 8));
+    // r4: the front buffer's D3D texture header fetch constant (6 dwords), as Xenia's VdSwap
+    // reads it: dword 1 bits 12-31 = the base in one of the CPU's views of physical memory,
+    // dword 2 = size_2d (width - 1 in bits 0-12, height - 1 in bits 13-25); dword 0 bits 0-1 =
+    // 2 for a texture fetch. The whole guest address space is mapped, so the read is safe for
+    // any r4; a header that is not a texture fetch in a physical view gives 0 (the command
+    // processor then shows the frame's last resolve).
+    uint32_t front_physical = 0, front_width = 0, front_height = 0;
+    if (ctx.r4.u32 != 0)
+    {
+        const uint32_t d0 = GuestMemory::Read32(ctx.r4.u32), d1 = GuestMemory::Read32(ctx.r4.u32 + 4),
+                       d2 = GuestMemory::Read32(ctx.r4.u32 + 8);
+        const uint32_t virtual_base = d1 & 0xFFFFF000u;
+        if ((d0 & 3) == 2 && virtual_base >= 0xA0000000u)
+        {
+            const uint32_t phys = GuestMemory::GuestToPhysical(virtual_base);
+            if (GuestMemory::PhysicalToGuest(phys) != 0)
+            {
+                front_physical = phys;
+                front_width = (d2 & 0x1FFF) + 1;
+                front_height = ((d2 >> 13) & 0x1FFF) + 1;
+            }
+        }
+        if (n <= 4)
+            LOG_GPU(INFO, "VdSwap #%llu: front buffer fetch %08X %08X %08X -> physical 0x%08X, %ux%u",
+                    static_cast<unsigned long long>(n), d0, d1, d2, front_physical, front_width, front_height);
+    }
+    // Type-3 header: count field = data dwords - 1, so 4 data dwords -> 3.
+    GuestMemory::Write32(buffer, 0xC0000000u | (3u << 16) | (PM4_RUNTIME_SWAP << 8));
     GuestMemory::Write32(buffer + 4, kSwapMagic);
     GuestMemory::Write32(buffer + 8, uint32_t(n));
-    for (uint32_t i = 3; i < kSwapDwords; i++)
+    GuestMemory::Write32(buffer + 12, front_physical);
+    GuestMemory::Write32(buffer + 16, (front_width << 16) | (front_height & 0xFFFF));
+    for (uint32_t i = 5; i < kSwapDwords; i++)
         GuestMemory::Write32(buffer + 4 * i, kType2Nop);
     if (n <= 4 || n % 600 == 0)
-        LOG_GPU(INFO, "VdSwap #%llu: buffer 0x%08X, r4=%08X r5=%08X (lr=%08X)", static_cast<unsigned long long>(n), buffer,
-                ctx.r4.u32, ctx.r5.u32, uint32_t(ctx.lr));
+        LOG_GPU(INFO, "VdSwap #%llu: buffer 0x%08X, r4=%08X r5=%08X r6=%08X r7=%08X r8=%08X (lr=%08X)",
+                static_cast<unsigned long long>(n), buffer, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32,
+                uint32_t(ctx.lr));
     Kernel::NoteSwap(n);
     if (g_swap_issued_handler)
         g_swap_issued_handler(n);

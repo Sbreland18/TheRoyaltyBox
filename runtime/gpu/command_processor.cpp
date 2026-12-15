@@ -485,6 +485,23 @@ void CommandProcessor::SetFrameGenerationInputs(uint64_t swap_index, bool debug_
     m_fg_frames++;
 }
 
+void CommandProcessor::SetSwapFrontBuffer(uint32_t physical)
+{
+    if (physical == 0 || m_show_draw != 0 || m_show_resolve != 0)
+        return; // the debug views pick their own picture
+    const auto it = m_resolved.find(physical & 0x1FFFFFFF);
+    if (it != m_resolved.end() && it->second.texture != nullptr)
+    {
+        if (m_front != it->second.texture.get())
+            LogOnce("Front buffer: the swap's front buffer 0x%08X (%ux%u) is shown, not the frame's last resolve", physical & 0x1FFFFFFF,
+                    it->second.texture->Width(), it->second.texture->Height());
+        m_front = it->second.texture.get();
+    }
+    else
+        LogOnce("Front buffer: nothing was resolved to the swap's front buffer 0x%08X; the frame's last resolve is shown",
+                physical & 0x1FFFFFFF);
+}
+
 void CommandProcessor::EndFrame(uint64_t swap_index)
 {
     FlushShadowLight();

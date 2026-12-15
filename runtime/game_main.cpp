@@ -443,7 +443,17 @@ int main(int argc, char** argv)
         if (SDL_Init(SDL_INIT_VIDEO))
             if (const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()); mode != nullptr)
                 display_w = mode->w, display_h = mode->h;
+#ifdef BK_TITLE_WIDESCREEN
         Port::ResolveRenderSize(display_w, display_h);
+#else
+        // Until this title's widescreen hooks exist (Phase 4, docs/phase2-first-frame.md), the
+        // title is told about, and draws, its own 1280x720 back buffer: a wider logical target
+        // than the title's surfaces leaves the full-size resolves unmatched. The presenter
+        // pillarboxes the 16:9 picture on wider displays.
+        (void)display_w, (void)display_h;
+        LOG_PATCH(INFO, "Aspect ratio: %s has no widescreen hook yet; back buffer %u x %u (pillarboxed)", BK_GAME_TITLE,
+                  Port::Config::Get().render_width, Port::Config::Get().render_height);
+#endif
     }
     Presenter presenter;
     if (!presenter.Init(Port::Config::Get().render_width, Port::Config::Get().render_height, gpu_validation, streamline))
@@ -593,6 +603,7 @@ int main(int argc, char** argv)
     Video::SetCommandSink(&command_processor);
     Video::SetSwapIssuedHandler([&](uint64_t index) { presenter.OnSwapIssued(index); });
     Video::SetSwapHandler([&](const Video::SwapInfo& swap) {
+        command_processor.SetSwapFrontBuffer(swap.frontbuffer_physical);
         command_processor.EndFrame(swap.index);
         presenter.OnSwap(swap, command_processor.FrontBuffer());
         if (check_frame != 0 && swap.index >= check_frame)

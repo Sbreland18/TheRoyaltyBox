@@ -10,6 +10,11 @@ namespace Video
     struct SwapInfo
     {
         uint64_t index; // 1-based VdSwap number
+        // The front buffer VdSwap was handed (the texture fetch constant of its D3D texture
+        // header, translated to a physical address as Xenia's VdSwap does), 0 if it could not
+        // be read; and its size in pixels.
+        uint32_t frontbuffer_physical = 0;
+        uint32_t width = 0, height = 0;
     };
 
     // Called on the GPU command-processor thread when it reaches the swap packet that VdSwap

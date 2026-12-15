@@ -223,6 +223,14 @@ int Runner::Load(int argc, char** argv, const char* runner_name, uint32_t defaul
             xex = argv[i];
     }
     g_timeout_ms = timeout_s == 0 ? INFINITE : timeout_s * 1000;
+    // Without --log, the title's own log next to the executable (bigbumpin.log,
+    // pocketbikeracer.log, sneakking.log), so a run is always identified by its title.
+    if (log_path.empty() && argc > 0)
+    {
+        std::error_code ec;
+        const std::filesystem::path exe = std::filesystem::absolute(argv[0], ec);
+        log_path = ((ec ? std::filesystem::path() : exe.parent_path()) / (std::string(BK_GAME_ID) + ".log")).string();
+    }
     if (!log_path.empty())
         LogOpenFile(log_path.c_str());
 
