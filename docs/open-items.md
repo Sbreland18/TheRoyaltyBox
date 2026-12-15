@@ -13,3 +13,6 @@
   each title is measured.
 * **Ninja on the owner's PC** was installed with winget during Phase 0 prep without prior approval
   (reported to the owner).
+
+* `tools/xex_info.py`: Big Bumpin's xam import-library record reads name index `0xEF00`
+  (string table has 2 names). Check the record layout against Xenia and add a bounds fallback.

@@ -58,12 +58,48 @@ All three start with `XEX2`.
 | Pocketbike Racer | 6,168,576 | `6ED29E9399680B6F7A5D49010A900CCFB64CD3B3AF404CE447FB7B9B1EC7D616` | `58455832 00000001 00002000 00000000 00000088 0000000E` |
 | Sneak King | 2,387,968 | `A613C183751D127AED07553E2889B5D530DD825F2099C5FDF44E87928C8E6206` | `58455832 00000001 00002000 00000000 00000088 0000000E` |
 
+## Unpacked `default_unpacked.xex` (`tools/xex_unpack.py`, verified on the dev PC)
+
+| Title | Original compression | Size (bytes) | SHA-256 | PE image |
+| :--- | :--- | ---: | :--- | :--- |
+| Big Bumpin' | LZX (header already in XexTool's shifted layout) | 7,610,368 | `ADB3AECDF63EAAC6C8191CAE56112D7422443C678085512AF3CA7EBC10144880` | 0x740000, starts `MZ` |
+| Pocketbike Racer | basic | 6,168,576 | `F2FED398CA1CA586347872FF7D09CE775692271A4A33F4BEAE80B64FECB9C46E` | 0x700000, starts `MZ` |
+| Sneak King | LZX | 6,955,008 | `8BD6C04D0438DAFF3129469881B6EE6AA31BBBA81573066217C6654EF1096C61` | 0x6A0000, starts `MZ` |
+
+All three were re-run with commit `fb778c4`; Pocketbike Racer and Sneak King reproduce their
+earlier hashes.
+
+## XEX header facts
+
+Common to all three: version 0.0.0.70, load address 0x82000000, stack 0x40000, 64 TLS slots,
+XDK 2.0.3424.0, no Title Update on disc.
+
+| Title | Title ID | Media ID | Built (UTC) | Entry | Image size | Imports |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Big Bumpin' | `4D538801` | `56F9F46F` | 2006-09-20 | `0x820AAFE0` | `0x740000` | xam 158, xboxkrnl 272 |
+| Pocketbike Racer | `4D538803` | `346E875D` | 2006-09-26 | `0x8220B9F8` | `0x700000` | xam 136, xboxkrnl 260 |
+| Sneak King | `4D538802` | `5D787B9D` | 2006-09-13 | `0x820963C8` | `0x6A0000` | xam 148, xboxkrnl 274 |
+
+Big Bumpin's xam library record has `0xEF00` in its name-index field, so `tools/xex_info.py`
+prints its name as `?`; the string table holds only `xam.xex` and `xboxkrnl.exe` (see open items).
+
+## Achievements (XDBF/SPA in each `default.xex`)
+
+| Title | XDBF VA | Achievements | Gamerscore |
+| :--- | :--- | ---: | ---: |
+| Big Bumpin' | `0x82720000` (23 entries, title name "Big Bumpin") | 12 (IDs 12-24, no 22) | 200 |
+| Pocketbike Racer | see `build/phase0_report` | 12 | 200 |
+| Sneak King | see `build/phase0_report` | 12 | 200 |
+
+Big Bumpin': World Bump Champion 15, First Victory 10, Slippery Like Eel 10, Mine! 20,
+Outclassed! 20, What happened? 20, Knockout King 20, Striker 20, Not Playing Anymore! 20,
+Hat Trick 20, Win the Bump Master Classic 10, Charge!! 15. Some names end in a newline in the
+string table; the achievement parser must trim them.
+
 ## Still to record (per title)
 
-* Full partition extraction (`tools/gdf_extract.py`) with every file's size and SHA-256.
-* `default_unpacked.xex` (`tools/xex_unpack.py`): size and SHA-256.
-* XEX header: title ID, media ID, version, build timestamp, load address, entry point, image size,
-  TLS slots, stack size; import libraries with record counts and versions; XDK static libraries.
-* Cross-title comparison: XDK version, BlitzWare archive structure, shader container format,
-  audio codec, movie codec, UI middleware, achievement (XDBF/SPA) counts.
+* Every extracted file's size and SHA-256 in this doc (the PC holds `manifest.tsv` per title).
+* XDK static libraries per title.
+* Cross-title comparison: BlitzWare archive structure (`.xbp`/`.xen`, `.wad`), shader container
+  format, audio codec, movie codec (XMV + WMV/ASF seen), UI middleware.
 * XenonAnalyse and the analysis burn-down to zero for all three titles (`docs/recomp-status.md`).
