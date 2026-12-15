@@ -172,6 +172,7 @@ private:
     // Translated and compiled shader for the current microcode and draw state (cached by
     // microcode hash, interpolator count and position register).
     const CompiledShader& GetCompiledShader(bool pixel, uint64_t hash, uint32_t interpolators, uint32_t sv_pos);
+    void DumpShader(bool pixel, uint64_t hash, uint32_t interpolators, uint32_t sv_pos, const std::string& hlsl) const;
     void TraceDraw(uint32_t opcode, const uint32_t* data, uint32_t count, uint32_t initiator,
                    const CompiledShader* vs);
 

@@ -311,6 +311,20 @@ void CommandProcessor::Draw(uint32_t opcode, const uint32_t* data, uint32_t coun
     m_draw_in_frame++;
 }
 
+// --shader-dump: the translated HLSL of every shader the run uses, named by hash, stage, and the
+// interpolator count and SV_Position register it was made for.
+void CommandProcessor::DumpShader(bool pixel, uint64_t hash, uint32_t interpolators, uint32_t sv_pos, const std::string& hlsl) const
+{
+    if (m_shader_dump_dir.empty())
+        return;
+    char name[64];
+    snprintf(name, sizeof(name), "%016llX_%s_i%u_p%u.hlsl", static_cast<unsigned long long>(hash), pixel ? "ps" : "vs", interpolators,
+             sv_pos);
+    std::error_code ec;
+    std::filesystem::create_directories(m_shader_dump_dir, ec);
+    std::ofstream(std::filesystem::path(m_shader_dump_dir) / name, std::ios::binary) << hlsl;
+}
+
 const CommandProcessor::CompiledShader& CommandProcessor::GetCompiledShader(bool pixel, uint64_t hash, uint32_t interpolators,
                                                                             uint32_t sv_pos)
 {
@@ -339,6 +353,7 @@ const CommandProcessor::CompiledShader& CommandProcessor::GetCompiledShader(bool
             return c;
         }
         m_compiled_ok++;
+        DumpShader(false, hash, interpolators, sv_pos, c.translation.hlsl); // --shader-dump with a warm cache too
         LOG_GPU(INFO, "Vertex shader %016llX compiled ahead: %zu bytes; %u compiled, %u failed", static_cast<unsigned long long>(hash),
                 c.bytecode.size(), m_compiled_ok, m_compiled_failed);
         return c;
@@ -367,15 +382,7 @@ const CommandProcessor::CompiledShader& CommandProcessor::GetCompiledShader(bool
                 static_cast<unsigned long long>(hash), error.c_str());
         return c;
     }
-    if (!m_shader_dump_dir.empty())
-    {
-        char name[64];
-        snprintf(name, sizeof(name), "%016llX_%s_i%u_p%u.hlsl", static_cast<unsigned long long>(hash), pixel ? "ps" : "vs",
-                 interpolators, sv_pos);
-        std::error_code ec;
-        std::filesystem::create_directories(m_shader_dump_dir, ec);
-        std::ofstream(std::filesystem::path(m_shader_dump_dir) / name, std::ios::binary) << c.translation.hlsl;
-    }
+    DumpShader(pixel, hash, interpolators, sv_pos, c.translation.hlsl);
     timed.t1 = std::chrono::steady_clock::now();
     if (!m_device->CompileShader(c.translation.hlsl, pixel, c.bytecode, error))
     {

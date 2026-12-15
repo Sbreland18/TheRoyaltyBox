@@ -1075,11 +1075,16 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
         }
     }
     // Alpha test (RB_COLORCONTROL alpha_func bits 0-2, enable bit 3; the translated shader
-    // compares alpha with RB_ALPHA_REF in xenosAlphaTest).
+    // compares alpha with RB_ALPHA_REF in xenosAlphaTest). Only in color + depth mode: in
+    // depth-only mode (RB_MODECONTROL.edram_mode 5) the pixel shader does not run, so nothing
+    // it computes can reject a pixel (Xenia draw_util IsPixelShaderNeededWithRasterization).
+    // Sneak King's stencil-shadow quads (VS 760AACF6212E632C, depth-only, alpha test NOTEQUAL
+    // 0, vertex alpha 0) must still write stencil.
     uint32_t spec = 0;
     float alpha_threshold = 0.0f;
     uint32_t alpha_func = 7;
-    if (const uint32_t cc = R(RB_COLORCONTROL); (cc & 8) != 0)
+    const bool depth_only = (R(RB_MODECONTROL) & 7) == 5;
+    if (const uint32_t cc = R(RB_COLORCONTROL); (cc & 8) != 0 && !depth_only)
     {
         const uint32_t func = cc & 7;
         const float ref = RegFloat(RB_ALPHA_REF);
