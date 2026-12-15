@@ -32,3 +32,34 @@ restvmx_64_address   = 0x823F2F9C
 # longjmp_address / setjmp_address: not searched by find_helpers.py yet (TBD).
 # longjmp_address      =
 # setjmp_address       =
+
+# round 4 (CLAUDE.md section 6): the C++ EH handler pointer 0x825F99EC sits in the 2 words before each of
+# this title's 51 EH .pdata starts (checked in its own image; it occurs nowhere else in .text), and
+# zero words are padding: the function scan skips both instead of making fake functions.
+invalid_instructions = [
+    { data = 0x825F99EC, size = 8 },
+    { data = 0x00000000, size = 4 },
+]
+
+# round 3: functions cut short by .pdata or split by XenonRecomp (r3_funcs.py, checked in the image)
+functions = [
+    { address = 0x820AD690, size = 0x598 },
+    { address = 0x820AE810, size = 0x81C },
+    { address = 0x8215A580, size = 0xF04 },
+    { address = 0x821DCC20, size = 0xF0 },
+    { address = 0x821DF1F8, size = 0x2A4 },
+    { address = 0x821DF4C0, size = 0x28C },
+    { address = 0x822EA980, size = 0x2D0 },
+    { address = 0x822EAC68, size = 0x90 },
+    { address = 0x822EAD10, size = 0x23C },
+    { address = 0x822EB150, size = 0xB0 },
+    { address = 0x822EB388, size = 0x3E8 },
+    { address = 0x822EB9B0, size = 0x320 },
+    { address = 0x822EBDF8, size = 0xA4 },
+    { address = 0x822EBEB0, size = 0x2A4 },
+    { address = 0x822EC330, size = 0x1D4 },
+    { address = 0x823F4F58, size = 0x8C },
+    { address = 0x82490168, size = 0x318 },
+    { address = 0x824AF460, size = 0x1B0 },
+    { address = 0x82571120, size = 0x60 },
+]
