@@ -722,6 +722,7 @@ endif()
 # Host input (SDL3): gamepads, keyboard and mouse behind Kernel::InputProvider.
 add_library(${BK_T}Input STATIC input/bindings.cpp input/host_input.cpp)
 target_include_directories(${BK_T}Input PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/input")
+target_compile_definitions(${BK_T}Input PRIVATE BK_DEFAULT_BINDINGS_INC="default_bindings_${BK_DISC}.inc")
 target_link_libraries(${BK_T}Input PUBLIC ${BK_T}Kernel PRIVATE SDL3::SDL3-static)
 
 # Host audio output behind Kernel::AudioSink: spatial audio or XAudio2 on Windows, SDL3 audio

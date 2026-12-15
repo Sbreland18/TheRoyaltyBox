@@ -17,78 +17,11 @@ namespace
     };
     constexpr const char* kMouseButtonNames[] = {"", "Mouse Left", "Mouse Middle", "Mouse Right", "Mouse X1", "Mouse X2"};
 
-    // The default file, also the source of the defaults.
-    constexpr char kDefaultFile[] = R"(# Condemned 2 keyboard and mouse bindings (user 0). Edit and restart the game.
-# Each line: Control = input[, input...]. Inputs are SDL key names (W, Space, Left Ctrl,
-# Left Shift, Return, Escape, Up, ...) or Mouse Left / Mouse Right / Mouse Middle / Mouse X1 /
-# Mouse X2. A control left empty is unbound. A gamepad works at the same time.
-
-# Gamepad buttons, with what each does in Condemned 2 (the game's manual)
-# A: action, answer prompts. B: flashlight. X: forensic tool (tap: last tool; hold, then pick
-# from the wheel with the left stick: W A S D). Y: health, ammo and stun-gun check.
-# LB: sprint. RB: throw. Left stick click: hook (then attack). Right stick click: kick.
-# Back: objectives. D-pad up: stun gun; D-pad down: holster.
-A = E, Return
-B = F
-X = R
-Y = H
-LB = Left Shift
-RB = G
-LeftStickClick = V
-RightStickClick = Q, Mouse Middle
-Start = Escape
-Back = Tab
-DpadUp = 1, Up
-DpadDown = 2, Down
-DpadLeft = 3, Left
-DpadRight = 4, Right
-# Fists: the left trigger throws the left fist (and holds the forensic zoom, and aims a gun),
-# the right trigger the right fist (and fires). Both triggers held together block, and grab a
-# dazed enemy: hold both mouse buttons, or Space, which holds both triggers.
-LeftTrigger = Mouse Left, Space
-RightTrigger = Mouse Right, Space
-
-# Left stick (Walk halves the deflection)
-MoveForward = W
-MoveBack = S
-MoveLeft = A
-MoveRight = D
-Walk = Left Ctrl
-
-# Right stick from keys
-LookUp =
-LookDown =
-LookLeft =
-LookRight =
-
-# Menus: these go back a screen (as B) while a menu is up, instead of what else they are bound
-# to; in the game Escape stays Start, which opens the pause menu.
-MenuBack = Escape
-
-# Mouse aim. direct: each mouse count turns the camera by 0.066 degrees times
-# MouseSensitivity (no dead zone, no acceleration). stick: the mouse drives the right stick
-# by its speed, full deflection at 1500 / MouseSensitivity counts per second.
-MouseAim = direct
-MouseSensitivity = 1.0
-InvertY = false
-
-# Gamepads with a gyroscope (DualSense, DualShock 4, Switch Pro, Steam Deck): turning the
-# controller turns the camera, GyroSensitivity degrees per degree. InvertY applies too.
-GyroAim = on
-GyroSensitivity = 1.0
-# DualSense adaptive triggers: resistance on both triggers, and a vibrating trigger while the
-# game rumbles the controller.
-AdaptiveTriggers = on
-# The mouse in the game's menus: the row under the cursor is selected, a left click picks it,
-# right click goes back, the wheel moves up and down.
-MenuMouse = on
-# Sprint (LB / Left Shift): hold (the game's: sprint while held) or toggle (a press sprints
-# until you stop moving or press it again).
-SprintMode = hold
-# Button prompts in the menus and on screen: auto (the symbols of the gamepad last used:
-# PlayStation for a DualShock 4 or DualSense, Xbox for others), xbox or playstation.
-ButtonPrompts = auto
-)";
+    // The default file, also the source of the defaults: this disc's own controls
+    // (runtime/input/default_bindings_<disc>.inc, chosen by bk_runtime.cmake).
+    constexpr char kDefaultFile[] =
+#include BK_DEFAULT_BINDINGS_INC
+        ;
 
     std::string Trim(const std::string& s)
     {
