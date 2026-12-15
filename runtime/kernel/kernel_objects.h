@@ -29,6 +29,15 @@ namespace Kernel
     bool SetEventHandle(uint32_t handle);
     bool ResetEventHandle(uint32_t handle);
 
+    // Queue a user APC routine(context, arg1, arg2) to the calling guest thread; it runs at the
+    // thread's next alertable wait (I/O completion routines, as Xenia). False off a guest thread.
+    bool QueueApcToCurrentThread(uint32_t routine, uint32_t context, uint32_t arg1, uint32_t arg2);
+
+    // NtReadFile / NtWriteFile completion APC, as Xenia's xboxkrnl_io.cc: queued (to the calling
+    // thread, after the synchronous transfer) when routine & ~1 and context are non-zero; the low
+    // bit of the routine is a flag and is cleared. arg1 is the IO_STATUS_BLOCK.
+    void QueueIoCompletionApc(uint32_t routine, uint32_t context, uint32_t io_status);
+
     // Create a host-owned event with a guest handle and body (e.g. the wait handle of a XAM
     // notification listener, which titles may pass to the Nt*/Ke* wait calls). Returns the
     // handle, or 0 if its guest body could not be allocated.

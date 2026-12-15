@@ -21,3 +21,4 @@ read from that title's own log):
 | `XexGetModuleHandle(NULL)` failed, then `XexGetModuleSection(0, "sig")` | lr 0x8212F37C / 0x820AB3E8 | lr 0x820D35BC / 0x82096698 | Title module handle + resource lookup ("sig": BB 0x82739580, SK 0x82692E00, 336 bytes) |
 | Then quit to the dashboard (`XamLoaderLaunchTitle("")`) | lr 0x821282CC | lr 0x820BB83C | gone after the two fixes |
 | `NtQueueApcThread` to thread 2 failed (stub), then thread 13 called a null callback (exit 3) | lr 0x820A98FC; bctrl 0x820C8C2C in sub_820C8B38 | lr 0x820969D4; bctrl 0x820B3E04 in sub_820B3D10 | User APCs queued and delivered at alertable waits (after Xenia) |
+| `NtReadFile` completion APC not delivered (first package read: BB `w_apploadingscreen_fetm.xen`, routine 0x8212F721; SK `w_gameboot_fetm.xen`, routine 0x820D3A59; low bit = flag) | lr 0x8212F7D0 | lr 0x820D3B08 | Queued to the reading thread after the read, as Xenia |

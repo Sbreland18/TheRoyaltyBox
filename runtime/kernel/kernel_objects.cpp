@@ -619,6 +619,24 @@ namespace Kernel
         return o != nullptr && SetEvent(o, true) >= 0;
     }
 
+    bool QueueApcToCurrentThread(uint32_t routine, uint32_t context, uint32_t arg1, uint32_t arg2)
+    {
+        std::lock_guard lock(g_dispatch);
+        if (t_thread == nullptr)
+            return false;
+        t_thread->apcs.push_back({routine, context, arg1, arg2});
+        g_dispatch_cv.notify_all();
+        return true;
+    }
+
+    void QueueIoCompletionApc(uint32_t routine, uint32_t context, uint32_t io_status)
+    {
+        if ((routine & ~1u) == 0 || context == 0)
+            return;
+        if (!QueueApcToCurrentThread(routine & ~1u, context, io_status, 0))
+            LOG_KERNEL(WARN, "I/O completion APC %08X: not on a guest thread, dropped", routine);
+    }
+
     bool ResetEventHandle(uint32_t handle)
     {
         auto o = FromHandle(handle);

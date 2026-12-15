@@ -301,11 +301,14 @@ PPC_FUNC(__imp__NtQueryFullAttributesFile)
 
 // NtReadFile(u32 handle, u32 event, u32 apc_routine, u32 apc_context, IO_STATUS_BLOCK* io_status,
 //            void* buffer, u32 length, u64* byte_offset)
-// Completes synchronously. An event/APC is not signalled yet (logged).
+// Completes synchronously; then the event (if any) is set and the completion APC (if any) is
+// queued to this thread, as Xenia. Big Bumpin' (lr 0x8212F7D0) and Sneak King (lr 0x820D3B08)
+// read their first package this way and need the APC.
 PPC_FUNC(__imp__NtReadFile)
 {
     IMPORT_ENTER(NtReadFile);
-    const uint32_t handle = ctx.r3.u32, event = ctx.r4.u32, apc = ctx.r5.u32, io_status = ctx.r7.u32;
+    const uint32_t handle = ctx.r3.u32, event = ctx.r4.u32, apc = ctx.r5.u32, apc_context = ctx.r6.u32,
+                   io_status = ctx.r7.u32;
     const uint32_t buffer = ctx.r8.u32, length = ctx.r9.u32, offset_ptr = ctx.r10.u32;
     auto file = LookupFile(handle);
     if (file == nullptr || file->directory)
@@ -315,20 +318,18 @@ PPC_FUNC(__imp__NtReadFile)
         ctx.r3.u64 = X_STATUS_INVALID_HANDLE;
         return;
     }
-    if (apc != 0)
-        LOG_KERNEL(WARN, "NtReadFile %s: APC %08X not delivered (APCs not implemented) (lr=%08X)",
-                   file->guest_path.c_str(), apc, uint32_t(ctx.lr));
     // The read completes synchronously below; the event (if any) is set once it has, so a
-    // caller that waits on it returns immediately.
+    // caller that waits on it returns immediately, and the completion APC is queued.
     struct SignalOnExit
     {
-        uint32_t event;
+        uint32_t event, apc, apc_context, io_status;
         ~SignalOnExit()
         {
             if (event != 0 && !Kernel::SetEventHandle(event))
                 LOG_KERNEL(WARN, "NtReadFile: completion event %08X is not an event", event);
+            Kernel::QueueIoCompletionApc(apc, apc_context, io_status);
         }
-    } signal_on_exit{event};
+    } signal_on_exit{event, apc, apc_context, io_status};
     if (event != 0)
         Kernel::ResetEventHandle(event);
 
@@ -365,7 +366,8 @@ PPC_FUNC(__imp__NtReadFile)
 
 // NtWriteFile(u32 handle, u32 event, u32 apc_routine, u32 apc_context, IO_STATUS_BLOCK* io_status,
 //             const void* buffer, u32 length, u64* byte_offset)  (same layout as NtReadFile)
-// Only files on a writable mount (d:\Save) accept writes. Completes synchronously.
+// Only files on a writable mount (d:\Save) accept writes. Completes synchronously; the completion
+// APC is queued as for NtReadFile.
 PPC_FUNC(__imp__NtWriteFile)
 {
     IMPORT_ENTER(NtWriteFile);
@@ -401,6 +403,7 @@ PPC_FUNC(__imp__NtWriteFile)
     SetIoStatus(io_status, X_STATUS_SUCCESS, written);
     if (event != 0)
         Kernel::SetEventHandle(event);
+    Kernel::QueueIoCompletionApc(ctx.r5.u32, ctx.r6.u32, io_status);
     ctx.r3.u64 = X_STATUS_SUCCESS;
 }
 
