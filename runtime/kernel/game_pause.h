@@ -26,6 +26,17 @@ namespace Kernel
 
     // Host TSC minus all paused time; constant while paused.
     uint64_t GuestTimebase();
+
+    // The Xenon timebase runs at 50 MHz, and titles depend on it: Big Bumpin' and Sneak King
+    // throttle package reads with ((bytes * (freq / rate)) - elapsed) * 1000 / freq, whose
+    // 64-bit wrap is negative (no sleep) only at 50 MHz; at a 3.7 GHz TSC it became an 8-day
+    // Sleep (docs/phase1-boot.md). mftb in the recompiled code (PPC_QUERY_TIMEBASE, see
+    // recomp/indirect_call.h) and KeQueryPerformanceFrequency both use this rate, as Xenia does.
+    constexpr uint64_t kTimebaseHz = 50000000;
+    // Host TSC ticks per second, measured once (20 ms against steady_clock).
+    uint64_t HostTscHz();
+    // Host TSC ticks -> 50 MHz timebase ticks.
+    uint64_t TscToTimebase(uint64_t tsc);
     // Milliseconds of host steady time since the first call, minus all paused time; constant
     // while paused.
     uint64_t GuestMilliseconds();

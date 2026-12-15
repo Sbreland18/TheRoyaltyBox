@@ -12,6 +12,13 @@
 
 #include <cstdint>
 
+// mftb: the XenonRecomp fork emits PPC_QUERY_TIMEBASE() (default __rdtsc()). The Xenon timebase
+// is 50 MHz and titles depend on that rate (runtime/kernel/game_pause.h), so the runtime scales
+// the host TSC to it.
+extern "C" uint64_t BKGuestTimebase();
+#undef PPC_QUERY_TIMEBASE
+#define PPC_QUERY_TIMEBASE() BKGuestTimebase()
+
 struct PPCContext;
 extern "C" void (*g_bk_unmapped_indirect)(PPCContext& ctx, uint8_t* base);
 

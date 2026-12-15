@@ -100,6 +100,32 @@ namespace Kernel
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
+    uint64_t HostTscHz()
+    {
+        static const uint64_t hz = [] {
+            const Clock::time_point c0 = Clock::now();
+            const uint64_t t0 = __rdtsc();
+            Clock::time_point c1;
+            do
+                c1 = Clock::now();
+            while (c1 - c0 < std::chrono::milliseconds(20));
+            const uint64_t t1 = __rdtsc();
+            const auto ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(c1 - c0).count());
+            const uint64_t measured = (t1 - t0) / ns * 1000000000ull + (t1 - t0) % ns * 1000000000ull / ns;
+            LOG_KERNEL(INFO, "Host TSC measured at %llu Hz; guest timebase %llu Hz",
+                       static_cast<unsigned long long>(measured), static_cast<unsigned long long>(kTimebaseHz));
+            return measured != 0 ? measured : 1;
+        }();
+        return hz;
+    }
+
+    uint64_t TscToTimebase(uint64_t tsc)
+    {
+        const uint64_t hz = HostTscHz();
+        // (tsc * 50e6) / hz without overflow: the remainder term is < hz * 50e6 < 2^64.
+        return tsc / hz * kTimebaseHz + tsc % hz * kTimebaseHz / hz;
+    }
+
     uint64_t GuestTimebase()
     {
         std::lock_guard lock(g_mutex);
@@ -119,4 +145,10 @@ namespace Kernel
         std::lock_guard lock(g_mutex);
         return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(PausedTime(Clock::now())).count() / 100);
     }
+}
+
+// mftb for the recompiled code (recomp/indirect_call.h): the host TSC as a 50 MHz timebase.
+extern "C" uint64_t BKGuestTimebase()
+{
+    return Kernel::TscToTimebase(__rdtsc());
 }

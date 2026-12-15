@@ -139,6 +139,14 @@ int main()
     const Reading r7 = Read();
     Expect(r7.ms >= r6.ms && int64_t(r7.ms - r6.ms) <= Ms(r7.after - restart_at) + 1, "clocks continue without a jump after being stopped");
 
+    // The 50 MHz guest timebase (mftb, KeQueryPerformanceFrequency).
+    const uint64_t hz = Kernel::HostTscHz();
+    Expect(Kernel::TscToTimebase(hz) == Kernel::kTimebaseHz, "one second of TSC is 50,000,000 timebase ticks");
+    Expect(Kernel::TscToTimebase(0x0014D888E2BA7403ull) / Kernel::kTimebaseHz ==
+               0x0014D888E2BA7403ull / hz, "a large TSC (18 days of uptime) scales without overflow");
+    const uint64_t three_and_half = Kernel::TscToTimebase(hz * 3 + hz / 2); // hz / 2 rounds down
+    Expect(three_and_half + 1 >= Kernel::kTimebaseHz * 7 / 2 && three_and_half <= Kernel::kTimebaseHz * 7 / 2,
+           "fractions of a second scale");
     std::printf("%s\n", g_failures == 0 ? "all passed" : "FAILED");
     return g_failures == 0 ? 0 : 1;
 }

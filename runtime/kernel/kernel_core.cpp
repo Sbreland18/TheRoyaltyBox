@@ -370,28 +370,14 @@ PPC_FUNC(__imp__KeQuerySystemTime)
         GuestMemory::Write64(ctx.r3.u32, (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime);
 }
 
-// KeQueryPerformanceFrequency() -> u64 ticks per second.
-// The recompiled code implements mftb (the guest timebase) with the host __rdtsc(), so the
-// matching frequency is the host TSC rate, measured once against QueryPerformanceCounter.
+// KeQueryPerformanceFrequency() -> u64 ticks per second: the Xenon's 50 MHz timebase, which
+// mftb in the recompiled code counts (Kernel::kTimebaseHz, game_pause.h; Xenia returns the same).
 PPC_FUNC(__imp__KeQueryPerformanceFrequency)
 {
     (void)base;
     IMPORT_ENTER(KeQueryPerformanceFrequency);
-    static const uint64_t tsc_hz = []
-    {
-        LARGE_INTEGER qpf, q0, q1;
-        QueryPerformanceFrequency(&qpf);
-        QueryPerformanceCounter(&q0);
-        const uint64_t t0 = __rdtsc();
-        do
-            QueryPerformanceCounter(&q1);
-        while (q1.QuadPart - q0.QuadPart < qpf.QuadPart / 50); // 20 ms
-        const uint64_t t1 = __rdtsc();
-        const uint64_t hz = (t1 - t0) * uint64_t(qpf.QuadPart) / uint64_t(q1.QuadPart - q0.QuadPart);
-        LOG_KERNEL(INFO, "Timebase (host TSC) measured at %llu Hz", static_cast<unsigned long long>(hz));
-        return hz;
-    }();
-    ctx.r3.u64 = tsc_hz;
+    Kernel::HostTscHz(); // logs the measured host rate once
+    ctx.r3.u64 = Kernel::kTimebaseHz;
 }
 
 // ---------------------------------------------------------------------------------------
