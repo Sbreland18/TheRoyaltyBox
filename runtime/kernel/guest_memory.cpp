@@ -26,7 +26,7 @@ namespace
     uint8_t* g_base = nullptr;
     RangeHeap g_virtual(GuestMemory::kHeapBegin, GuestMemory::kHeapEnd);
     // Physical memory offsets [0, 512 MB). 0xA0000000/0xC0000000 alias each other (Init);
-    // an 0xE0000000 allocation is visible through that view only.
+    // the 0xE0000000 view maps the same memory one page on (guest 0xE0000000 + x = physical x + 0x1000).
     RangeHeap g_physical(0, GuestMemory::kPhysicalSize);
     std::mutex g_views_mutex;
     uint32_t g_title_id = 0;
@@ -69,9 +69,11 @@ namespace GuestMemory
         // through one is seen through the other (the title does this: it hands the GPU a
         // physical address of an 0xA0000000 allocation and later reads the same memory back
         // as 0xC0000000 + physical, e.g. the GPU callback argument 0xC0028180 in the boot log).
-        // The 0xE0000000 view cannot join them: it is offset by 4 KB from physical (see
-        // guest_memory.h) and Windows maps views only at 64 KB granularity, so it is plain
-        // memory and its allocations are reachable through 0xE0000000 only.
+        // The 0xE0000000 view maps the same section from offset 0x1000 (guest 0xE0000000 + x =
+        // physical x + 0x1000, as on the console and in Xenia): the 64 KB alignment rule on the
+        // offset does not apply with MEM_REPLACE_PLACEHOLDER. Its last page (0xFFFFF000) would be
+        // physical 512 MB, which does not exist: it is plain memory. Big Bumpin' and Sneak King
+        // write command lists through 0xE0000000 and read them back through 0xC0000000.
         // Everything else is committed up front; Windows backs untouched pages lazily.
         using VirtualAlloc2Fn = PVOID(WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
         using MapViewOfFile3Fn = PVOID(WINAPI*)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
@@ -90,9 +92,11 @@ namespace GuestMemory
             LOG_KERNEL(ERROR, "Reserving the 4 GB guest space failed (error %lu)", GetLastError());
             return nullptr;
         }
-        // Split the placeholder into [0, A0000000) [A0000000, C0000000) [C0000000, E0000000) [E0000000, 4 GB).
+        // Split the placeholder into [0, A0000000) [A0000000, C0000000) [C0000000, E0000000)
+        // [E0000000, FFFFF000) [FFFFF000, 4 GB).
         constexpr uint64_t kViewA = 0xA0000000, kViewC = 0xC0000000, kViewE = 0xE0000000;
-        for (uint64_t split : {kViewA, kViewC, kViewE})
+        constexpr uint64_t kViewEOffset = 0x1000, kViewEEnd = kViewE + kPhysicalSize - kViewEOffset;
+        for (uint64_t split : {kViewA, kViewC, kViewE, kViewEEnd})
         {
             if (!VirtualFree(base + split, kSize - split, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER))
             {
@@ -106,10 +110,12 @@ namespace GuestMemory
                                   PAGE_READWRITE, nullptr, 0) != nullptr;
         };
         HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, kPhysicalSize, nullptr);
-        bool ok = section != nullptr && commit(0, kViewA) && commit(kViewE, kSize);
+        bool ok = section != nullptr && commit(0, kViewA) && commit(kViewEEnd, kSize);
         for (uint64_t view : {kViewA, kViewC})
             ok = ok && map_view3(section, GetCurrentProcess(), base + view, 0, kPhysicalSize, MEM_REPLACE_PLACEHOLDER,
                                  PAGE_READWRITE, nullptr, 0) != nullptr;
+        ok = ok && map_view3(section, GetCurrentProcess(), base + kViewE, kViewEOffset, kPhysicalSize - kViewEOffset,
+                             MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0) != nullptr;
         if (!ok)
         {
             LOG_KERNEL(ERROR, "Mapping the guest space failed (error %lu)", GetLastError());
@@ -121,9 +127,9 @@ namespace GuestMemory
     }
 #else
     // POSIX (Linux, Steam Deck): the same layout. A 4 GB PROT_NONE reservation; [0, A0000000)
-    // and [E0000000, 4 GB) are anonymous memory, and one 512 MB memfd is mapped at both
-    // 0xA0000000 and 0xC0000000 so the two physical views share their pages. Pages are
-    // backed lazily (MAP_NORESERVE), as on Windows.
+    // and the last page [FFFFF000, 4 GB) are anonymous memory, and one 512 MB memfd is mapped at
+    // 0xA0000000 and 0xC0000000, and from offset 0x1000 at 0xE0000000, so all three physical
+    // views share their pages. Pages are backed lazily (MAP_NORESERVE), as on Windows.
     static uint8_t* ReserveGuestSpace()
     {
         void* reservation = mmap(nullptr, kSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -138,10 +144,13 @@ namespace GuestMemory
             return mmap(base + begin, end - begin, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE,
                         -1, 0) != MAP_FAILED;
         };
-        const int section = memfd_create("condemned2-guest-physical", MFD_CLOEXEC);
-        bool ok = section >= 0 && ftruncate(section, off_t(kPhysicalSize)) == 0 && commit(0, kViewA) && commit(kViewE, kSize);
+        constexpr uint64_t kViewEOffset = 0x1000, kViewEEnd = kViewE + kPhysicalSize - kViewEOffset;
+        const int section = memfd_create("bk-guest-physical", MFD_CLOEXEC);
+        bool ok = section >= 0 && ftruncate(section, off_t(kPhysicalSize)) == 0 && commit(0, kViewA) && commit(kViewEEnd, kSize);
         for (uint64_t view : {kViewA, kViewC})
             ok = ok && mmap(base + view, kPhysicalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, section, 0) != MAP_FAILED;
+        ok = ok && mmap(base + kViewE, kPhysicalSize - kViewEOffset, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, section,
+                        off_t(kViewEOffset)) != MAP_FAILED;
         if (!ok)
         {
             LOG_KERNEL(ERROR, "Mapping the guest space failed (%s)", strerror(errno));
@@ -162,7 +171,7 @@ namespace GuestMemory
         if (base == nullptr)
             return false;
         g_base = base;
-        LOG_KERNEL(INFO, "Guest memory: 4 GB at host %p (0xA0000000 and 0xC0000000 views share 512 MB physical)",
+        LOG_KERNEL(INFO, "Guest memory: 4 GB at host %p (0xA0000000, 0xC0000000 and 0xE0000000 views share 512 MB physical)",
                    static_cast<void*>(g_base));
         return true;
     }

@@ -970,6 +970,10 @@ if(NOT WIN32)
 endif()
 add_test(NAME vfs_mods COMMAND VfsModsTest)
 
+add_executable(GuestMemoryTest kernel/guest_memory_test.cpp)
+target_link_libraries(GuestMemoryTest PRIVATE ${BK_T}Kernel)
+add_test(NAME guest_memory_views COMMAND GuestMemoryTest)
+
 # The rendering-tier choice (gpu/render_caps.h); no GPU needed.
 add_executable(RenderCapsTest gpu/render_caps_test.cpp gpu/render_caps.cpp gpu/dlss5_slot.cpp)
 if(NOT WIN32)
