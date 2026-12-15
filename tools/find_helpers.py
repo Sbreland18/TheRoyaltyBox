@@ -154,6 +154,7 @@ def imports(d, hdrs, img, base):
     while p < end:
         lsize = struct.unpack_from(">I", d, p)[0]
         name_idx, cnt = struct.unpack_from(">HH", d, p + 36)
+        name_idx &= 0xFF  # only the low byte indexes the string table (Big Bumpin's xam record has 0xEF00)
         recs = struct.unpack_from(">%dI" % cnt, d, p + 40)
         for va in recs:
             v = struct.unpack_from(">I", img, va - base)[0]

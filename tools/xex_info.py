@@ -85,6 +85,7 @@ def main(path):
             lsize = be32(p)
             imp_id, v, vmin = struct.unpack_from(">3I", d, p + 24)
             name_idx, recs = struct.unpack_from(">HH", d, p + 36)
+            name_idx &= 0xFF  # only the low byte indexes the string table (Big Bumpin's xam record has 0xEF00)
             print("  %-12s version %-14s min %-14s records %d"
                   % (names[name_idx] if name_idx < len(names) else "?", ver(v), ver(vmin), recs))
             p += lsize

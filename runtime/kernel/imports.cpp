@@ -117,7 +117,21 @@ namespace
         {"XamCreateEnumeratorHandle", X_ERROR_INVALID_PARAMETER}, // Xenia's value; callers test > 0
         {"XamGetPrivateEnumStructureFromHandle", STATUS_INVALID_HANDLE},
         {"XMsgSystemProcessCall", X_E_FAIL},                  // as an unhandled XMsg message
-        {"XamContentLaunchImage", STATUS_UNSUCCESSFUL},       // sub_826BB9C8 tests < 0
+        {"XamContentLaunchImage", STATUS_UNSUCCESSFUL},
+        // Imports first seen in the Burger King titles (2006 XDK). Failures until Phase 1/3 give
+        // each a real implementation; none of them may report success without its outputs.
+        // IoDismount*/Stfs*/XeKeysConsole* have no Xenia implementation: fail them.
+        {"IoDismountVolumeByFileHandle", STATUS_UNSUCCESSFUL},
+        {"MmQueryStatistics", STATUS_UNSUCCESSFUL},           // fills a stats struct in Xenia
+        {"NtDeviceIoControlFile", STATUS_UNSUCCESSFUL},
+        {"StfsControlDevice", STATUS_UNSUCCESSFUL},
+        {"StfsCreateDevice", STATUS_UNSUCCESSFUL},
+        {"XamTaskSchedule", STATUS_UNSUCCESSFUL},             // Xenia starts a thread here
+        {"XamTaskCloseHandle", STATUS_UNSUCCESSFUL},
+        {"XamTaskShouldExit", 0},                             // Xenia: always 0 (keep running)
+        {"XeKeysConsolePrivateKeySign", 0},                   // FALSE: not signed
+        {"XeKeysConsoleSignatureVerification", 0},            // FALSE: signature not verified
+       // sub_826BB9C8 tests < 0
         // Kernel objects and modules: callers test the NTSTATUS (sub_82174EB8, sub_82174F78,
         // sub_82174FC8, sub_821745D0, sub_82174330, sub_82174C78, sub_826BBD08/40/C8/88,
         // sub_82CB6478, sub_82CC5720).
@@ -220,7 +234,7 @@ namespace
     }
 #define BK_IMPORT_VAR(lib, ordinal, Name, record)
 #define BK_IMPORT_IMPL(lib, ordinal, Name, thunk) // defined in kernel_*.cpp
-#include "import_table.inc"
+#include BK_IMPORT_TABLE
 #undef BK_IMPORT_FUNC
 #undef BK_IMPORT_VAR
 #undef BK_IMPORT_IMPL
@@ -252,7 +266,7 @@ namespace Imports
                 GuestMemory::Base()[block + 6] = 0x80;                                                \
             }                                                                                         \
         }
-#include "import_table.inc"
+#include BK_IMPORT_TABLE
 #undef BK_IMPORT_FUNC
 #undef BK_IMPORT_VAR
 #undef BK_IMPORT_IMPL

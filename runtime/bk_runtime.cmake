@@ -19,6 +19,34 @@ target_include_directories(BKZlib SYSTEM PUBLIC "${ZLIB_DIR}")
 target_compile_options(BKZlib PRIVATE -w) # third-party code: its warnings are not ours
 
 endif() # NOT BK_SHARED_DONE
+# Import table (BK_IMPORT_FUNC / _IMPL / _VAR lines): generated per title from that title's own
+# default_unpacked.xex by tools/gen_import_stubs.py, so it always matches the xex being built and
+# no title's guest addresses are committed or shared. A host-only instance has no imports.
+set(BK_IMPORT_TABLE_FILE "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/import_table.inc")
+if(BK_GAME_CODE)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(NOT Python3_Interpreter_FOUND)
+        message(FATAL_ERROR "${BK_GAME_TITLE}: Python 3 is needed to generate the import table")
+    endif()
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}")
+    file(GLOB BK_KERNEL_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/kernel/*.cpp")
+    add_custom_command(OUTPUT "${BK_IMPORT_TABLE_FILE}"
+        COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/gen_import_stubs.py"
+                "${BK_DATA_DIR}/default_unpacked.xex"
+                "${PROJECT_SOURCE_DIR}/tools/XenonRecomp/XenonUtils/xbox"
+                "${BK_IMPORT_TABLE_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/kernel"
+        DEPENDS "${BK_DATA_DIR}/default_unpacked.xex" "${PROJECT_SOURCE_DIR}/tools/gen_import_stubs.py"
+                ${BK_KERNEL_SOURCES}
+        COMMENT "${BK_GAME_TITLE}: generating the import table"
+        VERBATIM)
+else()
+    set(BK_EMPTY_IMPORT_TABLE "// Host-only build: no xex, so no imports.\n")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}")
+    if(NOT EXISTS "${BK_IMPORT_TABLE_FILE}")
+        file(WRITE "${BK_IMPORT_TABLE_FILE}" "${BK_EMPTY_IMPORT_TABLE}")
+    endif()
+endif()
+
 add_library(${BK_T}Kernel STATIC
     kernel/log.cpp
     kernel/guest_memory.cpp
@@ -60,6 +88,8 @@ if(BK_GAME_CODE)
     target_sources(${BK_T}Kernel PRIVATE kernel/runner.cpp) # the recompiled function table
 endif()
 target_include_directories(${BK_T}Kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/kernel")
+target_sources(${BK_T}Kernel PRIVATE "${BK_IMPORT_TABLE_FILE}")
+target_compile_definitions(${BK_T}Kernel PRIVATE BK_IMPORT_TABLE="${BK_IMPORT_TABLE_FILE}")
 # The title this instance is built for (window title, log name, save/mod roots): every port target
 # links the kernel, so they all see it.
 target_compile_definitions(${BK_T}Kernel PUBLIC BK_GAME_ID="${BK_GAME}" BK_GAME_TITLE="${BK_GAME_TITLE}")

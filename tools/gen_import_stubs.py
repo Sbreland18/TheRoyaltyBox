@@ -1,4 +1,5 @@
-"""Generate runtime/kernel/import_table.inc from the xex import table.
+"""Generate one title's import table from its xex import table. The build runs this for every
+title (runtime/bk_runtime.cmake) into <build>/runtime/<game>/import_table.inc.
 
 Usage: python -I gen_import_stubs.py <default_unpacked.xex> <XenonRecomp/XenonUtils/xbox> <out.inc> [runtime/kernel]
 

@@ -812,6 +812,70 @@ PPC_FUNC(__imp__RtlFreeAnsiString)
     GuestMemory::Write32(str + 4, 0);
 }
 
+// Launch data (XamLoaderSetLaunchData / GetLaunchDataSize / GetLaunchData), after Xenia's
+// xam_info.cc: one process-wide buffer. Nothing launches this title with data, so until the
+// title sets some itself both getters return X_ERROR_NOT_FOUND (0x490), as Xenia does.
+namespace
+{
+    constexpr uint32_t kXErrorNotFound = 0x490;
+    constexpr uint32_t kXErrorInvalidParameter = 0x57;
+    std::mutex g_launch_data_mutex;
+    std::vector<uint8_t> g_launch_data;
+    bool g_launch_data_present = false;
+}
+
+// u32 XamLoaderSetLaunchData(const void* data, u32 size) -> 0.
+PPC_FUNC(__imp__XamLoaderSetLaunchData)
+{
+    (void)base;
+    IMPORT_ENTER(XamLoaderSetLaunchData);
+    const uint32_t data = ctx.r3.u32;
+    const uint32_t size = ctx.r4.u32;
+    std::lock_guard lock(g_launch_data_mutex);
+    g_launch_data_present = size != 0;
+    g_launch_data.resize(size);
+    for (uint32_t i = 0; i < size; i++)
+        g_launch_data[i] = GuestMemory::Base()[data + i];
+    ctx.r3.u64 = 0;
+}
+
+// u32 XamLoaderGetLaunchDataSize(u32* size) -> 0, X_ERROR_NOT_FOUND (*size = 0) or
+// X_ERROR_INVALID_PARAMETER for a null pointer.
+PPC_FUNC(__imp__XamLoaderGetLaunchDataSize)
+{
+    (void)base;
+    IMPORT_ENTER(XamLoaderGetLaunchDataSize);
+    const uint32_t size_ptr = ctx.r3.u32;
+    if (size_ptr == 0)
+    {
+        ctx.r3.u64 = kXErrorInvalidParameter;
+        return;
+    }
+    std::lock_guard lock(g_launch_data_mutex);
+    GuestMemory::Write32(size_ptr, g_launch_data_present ? uint32_t(g_launch_data.size()) : 0);
+    ctx.r3.u64 = g_launch_data_present ? 0 : kXErrorNotFound;
+}
+
+// u32 XamLoaderGetLaunchData(void* buffer, u32 buffer_size) -> 0 (copies min(size, buffer_size)
+// bytes) or X_ERROR_NOT_FOUND.
+PPC_FUNC(__imp__XamLoaderGetLaunchData)
+{
+    (void)base;
+    IMPORT_ENTER(XamLoaderGetLaunchData);
+    const uint32_t buffer = ctx.r3.u32;
+    const uint32_t buffer_size = ctx.r4.u32;
+    std::lock_guard lock(g_launch_data_mutex);
+    if (!g_launch_data_present)
+    {
+        ctx.r3.u64 = kXErrorNotFound;
+        return;
+    }
+    const uint32_t count = std::min(uint32_t(g_launch_data.size()), buffer_size);
+    for (uint32_t i = 0; i < count; i++)
+        GuestMemory::Base()[buffer + i] = g_launch_data[i];
+    ctx.r3.u64 = 0;
+}
+
 // void XamLoaderTerminateTitle() and XamLoaderLaunchTitle(path, flags): the title leaves for
 // the dashboard or another executable, which on the PC means the program ends. Callers: the
 // XAPI start-up checks in sub_82173F18 (region / media) and sub_82B5B1D8 (after the dirty-disc
