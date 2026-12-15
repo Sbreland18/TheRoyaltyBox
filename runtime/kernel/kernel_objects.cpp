@@ -456,8 +456,15 @@ namespace
                 apc = t_thread->apcs.front();
                 t_thread->apcs.erase(t_thread->apcs.begin());
             }
-            LOG_KERNEL(TRACE, "APC %08X(%08X, %08X, %08X) on thread %u", apc.routine, apc.context, apc.arg1, apc.arg2,
-                       t_thread->id);
+            // The first deliveries at INFO (start-up file loading runs through APCs; Sneak
+            // King's intermittent stall before its first frame, docs/phase2-first-frame.md).
+            static std::atomic<uint32_t> logged{0};
+            if (logged.fetch_add(1) < 400)
+                LOG_KERNEL(INFO, "APC %08X(%08X, %08X, %08X) on thread %u", apc.routine, apc.context, apc.arg1, apc.arg2,
+                           t_thread->id);
+            else
+                LOG_KERNEL(TRACE, "APC %08X(%08X, %08X, %08X) on thread %u", apc.routine, apc.context, apc.arg1, apc.arg2,
+                           t_thread->id);
             const uint64_t lr = ctx.lr, ctr = ctx.ctr.u64;
             ctx.r3.u64 = apc.context;
             ctx.r4.u64 = apc.arg1;

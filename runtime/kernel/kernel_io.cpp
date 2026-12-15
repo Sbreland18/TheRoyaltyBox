@@ -25,6 +25,7 @@
 
 #include <cstring>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -33,6 +34,9 @@
 namespace
 {
     constexpr uint32_t X_STATUS_SUCCESS = 0x00000000;
+    constexpr uint32_t X_STATUS_PENDING = 0x00000103;
+    // NT create options: the handle's I/O is synchronous (FILE_SYNCHRONOUS_IO_ALERT / _NONALERT).
+    constexpr uint32_t X_FILE_SYNCHRONOUS_IO = 0x00000030;
     constexpr uint32_t X_STATUS_INVALID_INFO_CLASS = 0xC0000003;
     constexpr uint32_t X_STATUS_INFO_LENGTH_MISMATCH = 0xC0000004;
     constexpr uint32_t X_STATUS_INVALID_HANDLE = 0xC0000008;
@@ -68,6 +72,11 @@ namespace
         std::unique_ptr<HostFile::File> handle;
         bool directory = false;
         bool writable = false;
+        // Opened with FILE_SYNCHRONOUS_IO_*: reads and writes return their own status; on any
+        // other handle they complete at once but return STATUS_PENDING, as Xenia's
+        // NtReadFile / NtWriteFile (the result arrives through the event, the I/O status block
+        // and the completion APC).
+        bool synchronous = true;
         uint64_t position = 0;
         std::string guest_path;
         std::filesystem::path host_path;
@@ -201,6 +210,7 @@ namespace
         file->directory = exists ? (attrs & HostFile::kAttributeDirectory) != 0 : (options & X_FILE_DIRECTORY_FILE) != 0;
         file->guest_path = guest_path;
         file->host_path = host;
+        file->synchronous = (options & X_FILE_SYNCHRONOUS_IO) != 0;
         HostFile::Disposition host_disposition = HostFile::Disposition::OpenExisting;
         if (writable && !file->directory)
         {
@@ -301,7 +311,7 @@ PPC_FUNC(__imp__NtQueryFullAttributesFile)
 
 // NtReadFile(u32 handle, u32 event, u32 apc_routine, u32 apc_context, IO_STATUS_BLOCK* io_status,
 //            void* buffer, u32 length, u64* byte_offset)
-// Completes synchronously; then the event (if any) is set and the completion APC (if any) is
+// Completes at once; then the event (if any) is set and the completion APC (if any) is
 // queued to this thread, as Xenia. Big Bumpin' (lr 0x8212F7D0) and Sneak King (lr 0x820D3B08)
 // read their first package this way and need the APC.
 PPC_FUNC(__imp__NtReadFile)
@@ -352,8 +362,17 @@ PPC_FUNC(__imp__NtReadFile)
         return;
     }
     file->position = offset + got;
-    LOG_KERNEL(TRACE, "NtReadFile %s @%llu len %u -> %u", file->guest_path.c_str(),
-               static_cast<unsigned long long>(offset), length, got);
+    {
+        // The first reads at INFO, with their completion event and APC (start-up loading).
+        static std::atomic<uint32_t> logged{0};
+        if (logged.fetch_add(1) < 300)
+            LOG_KERNEL(INFO, "NtReadFile %s @%llu len %u -> %u (event %08X, APC %08X(%08X), %s)", file->guest_path.c_str(),
+                       static_cast<unsigned long long>(offset), length, got, event, apc, apc_context,
+                       file->synchronous ? "synchronous" : "pending");
+        else
+            LOG_KERNEL(TRACE, "NtReadFile %s @%llu len %u -> %u", file->guest_path.c_str(),
+                       static_cast<unsigned long long>(offset), length, got);
+    }
     if (got == 0 && length != 0)
     {
         SetIoStatus(io_status, X_STATUS_END_OF_FILE, 0);
@@ -361,7 +380,7 @@ PPC_FUNC(__imp__NtReadFile)
         return;
     }
     SetIoStatus(io_status, X_STATUS_SUCCESS, got);
-    ctx.r3.u64 = X_STATUS_SUCCESS;
+    ctx.r3.u64 = file->synchronous ? X_STATUS_SUCCESS : X_STATUS_PENDING;
 }
 
 // NtWriteFile(u32 handle, u32 event, u32 apc_routine, u32 apc_context, IO_STATUS_BLOCK* io_status,
@@ -404,7 +423,7 @@ PPC_FUNC(__imp__NtWriteFile)
     if (event != 0)
         Kernel::SetEventHandle(event);
     Kernel::QueueIoCompletionApc(ctx.r5.u32, ctx.r6.u32, io_status);
-    ctx.r3.u64 = X_STATUS_SUCCESS;
+    ctx.r3.u64 = file->synchronous ? X_STATUS_SUCCESS : X_STATUS_PENDING;
 }
 
 // NtFlushBuffersFile(u32 handle, IO_STATUS_BLOCK* io_status)
