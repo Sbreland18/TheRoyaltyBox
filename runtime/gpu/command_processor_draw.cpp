@@ -1075,9 +1075,10 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
         }
     }
     // Alpha test (RB_COLORCONTROL alpha_func bits 0-2, enable bit 3; the translated shader
-    // clips alpha < threshold).
+    // compares alpha with RB_ALPHA_REF in xenosAlphaTest).
     uint32_t spec = 0;
     float alpha_threshold = 0.0f;
+    uint32_t alpha_func = 7;
     if (const uint32_t cc = R(RB_COLORCONTROL); (cc & 8) != 0)
     {
         const uint32_t func = cc & 7;
@@ -1088,16 +1089,16 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
                 LOG_GPU(INFO, "  draw %u not rendered (line %d)", m_draw_in_frame, __LINE__);
             return; // VERIFIED_NOOP: alpha test "never" rejects every pixel.
         }
-        if (func == 6 || func == 4)
+        if (func != 7) // 7: always
         {
             spec |= 2; // SPEC_CONSTANT_ALPHA_TEST
-            alpha_threshold = func == 6 ? ref : std::nextafter(ref, 2.0f);
+            alpha_threshold = ref;
+            alpha_func = func; // xenosAlphaTest (xenos_shader_common.h)
         }
-        else if (func != 7)
-            LogOnce("Alpha test function %u is not supported yet (drawn without the test)", func);
     }
     memcpy(&shared[68], &alpha_threshold, 4); // c17.x
     shared[69] = spec;                        // c17.y
+    shared[71] = alpha_func;                  // c17.w
     // Viewport transform (PA_CL_VTE_CNTL enables, PA_CL_VPORT_*), folded into clip space for
     // the logical target; PA_SU_VTX_CNTL.pix_center 0 (D3D) puts pixel centres on integers.
     const uint32_t vte = R(PA_CL_VTE_CNTL);

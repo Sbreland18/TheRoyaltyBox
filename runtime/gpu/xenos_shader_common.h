@@ -38,6 +38,7 @@ constexpr char kXenosShaderCommon[] = R"HLSL(
     float g_AlphaThreshold : packoffset(c17.x); \
     uint g_SpecConstantsValue : packoffset(c17.y); \
     uint g_VteFlags : packoffset(c17.z); \
+    uint g_AlphaFunc : packoffset(c17.w); \
     float4 g_NdcScale : packoffset(c18); \
     float4 g_NdcOffset : packoffset(c19); \
     uint4 g_LoopConstants[8] : packoffset(c20);
@@ -59,6 +60,7 @@ struct PushConstants
 #define g_AlphaThreshold vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 272)
 #define g_SpecConstantsValue vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 276)
 #define g_VteFlags vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 280)
+#define g_AlphaFunc vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 284)
 #define g_NdcScale vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 288, 16)
 #define g_NdcOffset vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 304, 16)
 #define g_LoopConstant(i) vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 320 + 4 * (i))
@@ -72,6 +74,16 @@ struct PushConstants
 #define xenosLoopStep(i) ((int(g_LoopConstant(i) << 8)) >> 24)
 
 #define g_SpecConstants() g_SpecConstantsValue
+
+// Alpha test (SPEC_CONSTANT_ALPHA_TEST): RB_COLORCONTROL alpha_func in g_AlphaFunc (bit 0 passes
+// alpha below RB_ALPHA_REF, bit 1 equal to it, bit 2 above it: 5 is NOTEQUAL, 3 LEQUAL) against
+// g_AlphaThreshold = RB_ALPHA_REF; XenosRecomp clips the pixel on the returned value.
+float xenosAlphaTestValue(float alpha, float ref, uint func)
+{
+    const bool pass = ((func & 1) != 0 && alpha < ref) || ((func & 2) != 0 && alpha == ref) || ((func & 4) != 0 && alpha > ref);
+    return pass ? 1.0 : -1.0;
+}
+#define xenosAlphaTest(alpha) xenosAlphaTestValue((alpha), g_AlphaThreshold, g_AlphaFunc)
 
 float4 xenosPosition(float4 p, float4 scale, float4 offset, uint flags)
 {
