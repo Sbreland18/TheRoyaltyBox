@@ -11,8 +11,11 @@ on Linux and the Steam Deck without the Windows-only XexTool. With --image it al
 loaded image (the PE as the console maps it: image_size bytes from the load address).
 
 Supported: encryption none or normal (AES-128-CBC with the retail or devkit key), compression
-none or basic (data blocks and zero runs). Normal (LZX) compression is reported and refused:
-Condemned 2's default.xex is basic (docs/phase0.md), and the port does not need it.
+none, basic (data blocks and zero runs) or normal (LZX: the SHA-1-chained compressed blocks'
+chunks decoded as one LZX stream with the header's window size, tools/lzx.py, as XenonRecomp's
+XenonUtils/xex.cpp and Xenia read it). An LZX image is written uncompressed (compression 0, the
+PE data is the image_size bytes of the loaded image), which XenonRecomp and the runtime's loader
+both read; Big Bumpin' and Sneak King are LZX, Pocketbike Racer basic (docs/phase0.md).
 
 The layout XexTool writes, matched byte for byte (checked against default_unpacked.xex):
   - the optional header table is followed by 0x80 zero bytes, so the security info and the
@@ -24,8 +27,12 @@ The layout XexTool writes, matched byte for byte (checked against default_unpack
 Needs only the Python standard library (AES is implemented here). Keys: Xenia's xex_module.cc.
 """
 import hashlib
+import os
 import struct
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lzx  # noqa: E402  (tools/lzx.py)
 
 RETAIL_KEY = bytes.fromhex("20B185A59D28FDC340583FBB0896BF91")
 DEVKIT_KEY = bytes(16)
@@ -192,8 +199,8 @@ def unpack(d):
     elif encryption != 0:
         raise XexError("unknown encryption type %d" % encryption)
     if compression == 2:
-        raise XexError("normal (LZX) compression is not supported")
-    if compression not in (0, 1):
+        data = lzx_image(d, ffi, data, be32(d, sec_off + 4))
+    elif compression not in (0, 1):
         raise XexError("unknown compression type %d" % compression)
 
     # The new header (XexTool's layout).
@@ -223,9 +230,48 @@ def unpack(d):
             struct.pack_into(">I", h, 24 + 8 * i + 4, value + SHIFT)
     new_ffi = opt[FILE_FORMAT_INFO] + SHIFT
     struct.pack_into(">H", h, new_ffi + 4, 0)
+    if compression == 2:
+        struct.pack_into(">H", h, new_ffi + 6, 0)  # now uncompressed: the data is the image
     h[new_sec + SEC_SIGNATURE:new_sec + SEC_SIGNATURE + 0x100] = bytes(0x100)
     h[new_sec + SEC_HEADER_DIGEST:new_sec + SEC_HEADER_DIGEST + 20] = header_digest(h, new_sec)
     return bytes(h) + data, compression
+
+
+def lzx_image(d, ffi, data, image_size):
+    """Normal compression: walk the SHA-1-chained blocks (each starts with the next block's size
+    and SHA-1, then 16-bit-sized chunks up to a 0 size), check every block's SHA-1, and decode the
+    chunks as one LZX stream of image_size bytes."""
+    window_size, block_size = struct.unpack_from(">II", d, ffi + 8)
+    block_hash = d[ffi + 16:ffi + 36]
+    comp = bytearray()
+    p = 0
+    n = 0
+    while block_size:
+        block = data[p:p + block_size]
+        if len(block) != block_size:
+            raise XexError("compressed block %d runs past the end of the file" % n)
+        if hashlib.sha1(block).digest() != block_hash:
+            raise XexError("compressed block %d: SHA-1 mismatch (wrong key or damaged file)" % n)
+        next_size = be32(block, 0)
+        next_hash = block[4:24]
+        q = 24
+        while True:
+            chunk = (block[q] << 8) | block[q + 1]
+            q += 2
+            if not chunk:
+                break
+            comp += block[q:q + chunk]
+            q += chunk
+        p += block_size
+        block_size, block_hash = next_size, next_hash
+        n += 1
+    try:
+        image = lzx.decompress(comp, image_size, window_size)
+    except lzx.LzxError as e:
+        raise XexError("LZX: %s" % e)
+    if image[:2] != b"MZ":
+        raise XexError("LZX output does not start with a PE header (MZ)")
+    return image
 
 
 def loaded_image(x):
@@ -260,7 +306,8 @@ def self_test():
     c = bytes.fromhex("7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2")
     ok = ok and aes128_cbc_decrypt(key2, c, iv) == p
     print("AES-128 self-test", "passed" if ok else "FAILED")
-    return 0 if ok else 1
+    lzx_ok = lzx.self_test()
+    return 0 if ok and lzx_ok else 1
 
 
 def main(argv):
@@ -292,7 +339,8 @@ def main(argv):
         sys.exit("xex_unpack: %s: %s" % (src, e))
     with open(dst, "wb") as f:
         f.write(out)
-    print("%s -> %s: %d bytes, unencrypted, compression %s" % (src, dst, len(out), ("none", "basic")[compression]))
+    print("%s -> %s: %d bytes, unencrypted, %s" % (src, dst, len(out),
+          ("uncompressed", "basic compression", "uncompressed (was LZX)")[compression]))
     print("SHA-256 %s" % hashlib.sha256(out).hexdigest().upper())
     if image:
         with open(image, "wb") as f:

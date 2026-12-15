@@ -843,10 +843,11 @@ add_test(NAME graphics_preset COMMAND GraphicsPresetTest)
 
 find_package(Python3 COMPONENTS Interpreter)
 # tools/xex_unpack.py, the cross-platform stand-in for XexTool (CLAUDE.md §10): its AES against
-# FIPS-197 / SP 800-38A. The per-title check of its output against each default_unpacked.xex
-# SHA-256 (docs/phase0.md) is defined with the title list in the top-level CMakeLists.txt.
+# FIPS-197 / SP 800-38A, and its LZX decoder (tools/lzx.py) against libmspack's test
+# cabinets. Per-title checks of its output against each default_unpacked.xex SHA-256
+# (docs/phase0.md) are added once all three are recorded (docs/open-items.md).
 if(Python3_Interpreter_FOUND)
-    add_test(NAME xex_unpack_aes COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/xex_unpack.py" --self-test)
+    add_test(NAME xex_unpack_self_test COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/xex_unpack.py" --self-test)
     # tools/fetch_sdks.py's git fallback for source trees, against a local repository (no
     # network; 77 = skipped without git).
     add_test(NAME fetch_sdks_git COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/fetch_sdks.py" --self-test)
