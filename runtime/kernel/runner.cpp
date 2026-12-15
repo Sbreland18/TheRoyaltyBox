@@ -165,7 +165,7 @@ int Runner::Load(int argc, char** argv, const char* runner_name, uint32_t defaul
     std::string log_path;
     uint32_t timeout_s = default_timeout_s;
     std::string game_dir = "source/extracted";
-    std::filesystem::path mods_dir; // default: mods\ next to the executable, if it exists
+    std::filesystem::path mods_dir; // default: mods\<disc>\ next to the executable, if it exists
     uint32_t watch = 0;
     std::string launch_data; // --launch-data FILE: what the previous executable passed (XamLoaderLaunchTitle)
     for (int i = 1; i < argc; i++)
@@ -255,8 +255,9 @@ int Runner::Load(int argc, char** argv, const char* runner_name, uint32_t defaul
     {
         const std::filesystem::path exe_dir = HostOs::ExecutableDir();
         std::error_code ec;
-        if (!exe_dir.empty() && std::filesystem::is_directory(exe_dir / "mods", ec))
-            mods_dir = exe_dir / "mods";
+        // Each disc's mods in their own folder (mods/<disc>/, CLAUDE.md §4).
+        if (!exe_dir.empty() && std::filesystem::is_directory(exe_dir / "mods" / BK_DISC_ID, ec))
+            mods_dir = exe_dir / "mods" / BK_DISC_ID;
     }
     Vfs::SetModsDirectory(mods_dir);
     if (!GuestMemory::Init())

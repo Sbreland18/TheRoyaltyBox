@@ -153,7 +153,9 @@ namespace Vfs
         else if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0')
             root = std::filesystem::path(home) / ".local" / "share";
 #endif
-        return root / "BKTrilogyRecomp" / "save";
+        // One folder per disc (saves/<disc>/, CLAUDE.md §7.3): the three games never share saves,
+        // and a disc's CharacterTool.xex shares its game's (the same title ID).
+        return root / "BKTrilogyRecomp" / "saves" / BK_DISC_ID;
     }
 
     void SetModsDirectory(const std::filesystem::path& dir)
