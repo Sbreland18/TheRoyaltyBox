@@ -3,15 +3,21 @@
 #   powershell tools/recomp.ps1 -Game sneakking        (bigbumpin | pocketbikeracer | sneakking | all)
 param(
     [ValidateSet('bigbumpin', 'pocketbikeracer', 'sneakking', 'all')][string]$Game = 'all',
-    [switch]$NoBuild)
+    [switch]$NoBuild,
+    [string]$BuildDir = 'build\xenonrecomp')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $vc   = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
-$bld  = Join-Path $root 'build\xenonrecomp'
+$bld  = Join-Path $root $BuildDir
 $games = if ($Game -eq 'all') { @('bigbumpin', 'pocketbikeracer', 'sneakking') } else { @($Game) }
 
 if (-not $NoBuild) {
-    $cmd = "call `"$vc`" >nul && set PATH=C:\Program Files\LLVM\bin;%PATH% && cmake --build `"$bld`" --config Release"
+    $cfg = ''
+    if (-not (Test-Path (Join-Path $bld 'CMakeCache.txt'))) {
+        $src = Join-Path $root 'tools\XenonRecomp'
+        $cfg = "cmake -S `"$src`" -B `"$bld`" -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=RelWithDebInfo && "
+    }
+    $cmd = "call `"$vc`" >nul && set PATH=C:\Program Files\LLVM\bin;%PATH% && $cfg cmake --build `"$bld`""
     cmd /c $cmd | Select-Object -Last 3
     if ($LASTEXITCODE -ne 0) { throw "XenonRecomp build failed" }
 }

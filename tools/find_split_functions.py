@@ -1,7 +1,9 @@
 """Find functions that XenonRecomp cut short: code that belongs to a function but was given to
 a "function" of its own after it (as happened to the CRT memset at 0x825CD5A0).
 
-Usage: python -I find_split_functions.py <default_unpacked.xex> <recomp/generated> [switch_tables.toml]
+Usage: python -I find_split_functions.py <default_unpacked.xex> <recomp/<game>/generated> [switch_tables.toml] [config.toml]
+
+config.toml defaults to the one next to switch_tables.toml (tools/<game>/config.toml).
 
 For each pair of neighbouring functions F, G in ppc_func_mapping.cpp (F ends where G starts),
 G is reported as a split-off tail of F when G is not a real entry point (not a .pdata start,
@@ -13,7 +15,7 @@ Either way the code in G then runs as part of F on the console, but the recompil
 (returns) where G starts. The kind of F's last instruction is printed, so the cause can be
 grouped (e.g. counter-conditional returns: bdzlr / bdnzlr).
 
-Not reported: pairs already fixed by a `functions` entry in tools/config.toml (F given a size
+Not reported: pairs already fixed by a `functions` entry in tools/<game>/config.toml (F given a size
 that reaches past G's start), and functions that are data (their recompiled body is `.long` words). Reported apart,
 for review: F ending in a call (`bl`), which is usually a call that never returns (an assert)
 followed by an unrelated leaf function reached only through a pointer.
@@ -105,7 +107,13 @@ def main():
     sw_bases = sorted(labels)
 
     sized = {}  # config.toml functions entries: start -> end
-    cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.toml")
+    if len(sys.argv) > 4:
+        cfg = sys.argv[4]
+    elif toml_path:
+        cfg = os.path.join(os.path.dirname(os.path.abspath(toml_path)), "config.toml")
+    else:
+        sys.exit("find_split_functions: pass switch_tables.toml (or config.toml as the 4th argument) so "
+                 "the title's own config.toml is used")
     for m in re.finditer(r"address\s*=\s*(0x[0-9A-Fa-f]+)\s*,\s*size\s*=\s*(0x[0-9A-Fa-f]+)", open(cfg).read()):
         sized[int(m.group(1), 16)] = int(m.group(1), 16) + int(m.group(2), 16)
 
