@@ -16,3 +16,16 @@
 
 * `tools/xex_info.py`: Big Bumpin's xam import-library record reads name index `0xEF00`
   (string table has 2 names). Check the record layout against Xenia and add a bounds fallback.
+
+## From Phase 0 (2026-12-15)
+
+* Four switch tables bounded by table size only (Big Bumpin' 0x82490188 / 0x82571134,
+  Sneak King 0x82460D84 / 0x824FBB84). Re-check if any of them traps at run time.
+* Boot tests: Big Bumpin' and Sneak King exit to the dashboard (`XamLoaderLaunchTitle("")`)
+  about 4 s into boot, after stubs `XexGetModuleSection("sig")` and `MmQueryStatistics`
+  fail and `cache:` is unmapped. The ctest scores that as a pass (exit 0): the boot test must
+  fail when the title leaves for the dashboard before its milestone. Phase 1.
+* The game ctests pass no scratch `--config-dir` / `--mods-dir`, and the runner has no
+  `--config-dir` flag (profile defaults to LOCALAPPDATA). Add both (CLAUDE.md §2, §14).
+* Kernel comments still quote Condemned 2 call sites (e.g. `sub_82173F18`); rewrite each when
+  the import is re-verified against a BK title.
