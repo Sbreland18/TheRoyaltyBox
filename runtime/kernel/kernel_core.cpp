@@ -870,7 +870,7 @@ PPC_FUNC(__imp__XamLoaderGetLaunchData)
         ctx.r3.u64 = kXErrorNotFound;
         return;
     }
-    const uint32_t count = std::min(uint32_t(g_launch_data.size()), buffer_size);
+    const uint32_t count = (std::min)(uint32_t(g_launch_data.size()), buffer_size); // () guards windows.h min
     for (uint32_t i = 0; i < count; i++)
         GuestMemory::Base()[buffer + i] = g_launch_data[i];
     ctx.r3.u64 = 0;
