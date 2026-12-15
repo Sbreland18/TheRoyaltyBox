@@ -29,3 +29,16 @@
   `--config-dir` flag (profile defaults to LOCALAPPDATA). Add both (CLAUDE.md §2, §14).
 * Kernel comments still quote Condemned 2 call sites (e.g. `sub_82173F18`); rewrite each when
   the import is re-verified against a BK title.
+
+## From Phase 2 (2026-12-15)
+
+* Render targets keep one 8_8_8_8 logical target: Big Bumpin' draws its scene into
+  16_16_16_16_FLOAT / 2_10_10_10_FLOAT targets and resolves to k_16_16_16_16_FLOAT, which is
+  kept as a clamped 8_8_8_8 copy. Give the logical target (and resolved copies) the guest
+  format so the HDR range survives into the title's tone mapping.
+* 20e4 float depth resolves are copied, but the packed 8_8_8_8 view is 24-bit unorm; a title
+  that rebuilds depth from those bytes would read the wrong encoding.
+* Depth ties: draws that test without writing accept an exact tie (GREATER -> GEQUAL,
+  LESS -> LEQUAL) for far-plane composites. Revisit if a title relies on a strict test there.
+* Point-sprite vertex shaders export a point size (oPts) that is dropped: points draw one
+  pixel wide. Expand point lists to quads if a title's particles need it.

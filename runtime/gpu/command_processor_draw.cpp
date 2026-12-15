@@ -1342,7 +1342,7 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
     uint8_t components[4] = {0, 1, 2, 3};
     // k_24_8 (22) of a depth resolve: its R32_FLOAT copy, depth in every component (Xenia loads
     // k_24_8 as unorm depth in the red channel). Condemned 2 samples its scene depth this way.
-    if (format == 22 && kind == 0)
+    if ((format == 22 || format == 23) && kind == 0) // k_24_8, k_24_8_FLOAT
     {
         const auto resolved = m_resolved.find(base & 0x1FFFFFFF);
         if (resolved != m_resolved.end() && resolved->second.depth != nullptr)
@@ -1355,7 +1355,8 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
             }
             return m_device->TextureIndex(*resolved->second.depth, swizzle);
         }
-        LogOnce("k_24_8 texture at 0x%08X is not a depth resolve: not supported yet (sampled as black)", base);
+        LogOnce("k_24_8%s texture at 0x%08X is not a depth resolve: not supported yet (sampled as black)", format == 23 ? "_FLOAT" : "",
+                base);
         return 0;
     }
     switch (format)
@@ -1395,8 +1396,11 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
 
     // A texture that a resolve wrote holds the render target's colours; a resolve with the
     // red/blue swap stored them swapped in memory.
+    // Resolves keep 8_8_8_8 copies, also of the 16-bit and float destinations (Resolve): a
+    // fetch of the resolved address in any of those formats samples that copy.
+    const bool resolved_format = format == 6 || format == 7 || format == 26 || format == 32 || format == 50;
     const auto resolved = m_resolved.find(base & 0x1FFFFFFF);
-    if (resolved != m_resolved.end() && format == 6 && kind == 0)
+    if (resolved != m_resolved.end() && resolved_format && kind == 0)
     {
         if (resolved->second.swap_rb)
             std::swap(components[0], components[2]);
@@ -1407,7 +1411,7 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
         const uint32_t s = (d[3] >> (1 + 3 * i)) & 7;
         swizzle.c[i] = s < 4 ? components[s] : s == 5 ? 5 : 4;
     }
-    if (resolved != m_resolved.end() && format == 6 && kind == 0)
+    if (resolved != m_resolved.end() && resolved_format && kind == 0)
     {
         ResolvedTexture& rt = resolved->second;
         if (width >= rt.texture->Width() && height >= rt.texture->Height())
@@ -1694,10 +1698,19 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
     }
     else if (depth && ((R(RB_DEPTH_INFO) >> 16) & 1) != 0)
     {
-        LogOnce("Resolve of 20e4 float depth is not supported yet (cleared only)");
-        supported = false;
+        // 20e4 float depth: copied as for 24-bit depth. Its R32_FLOAT copy (sampled as
+        // k_24_8_FLOAT, format 23) holds the depth itself; the packed 8_8_8_8 view holds the
+        // 24-bit unorm encoding, not the 20e4 bits.
+        LogOnce("Resolve of 20e4 float depth: copied; its packed 8_8_8_8 view is 24-bit unorm, not 20e4");
     }
-    else if (const uint32_t format = (dest_info >> 7) & 0x3F; format != 6)
+    else if (const uint32_t format = (dest_info >> 7) & 0x3F; format == 7 || format == 26 || format == 32)
+    {
+        // 2_10_10_10, 16_16_16_16 and 16_16_16_16_FLOAT destinations (Big Bumpin's HDR scene):
+        // the logical target is 8_8_8_8, so the copy is too, its range clamped to 0-1, until
+        // render targets keep their own formats (docs/open-items.md).
+        LogOnce("Resolve to format %u kept as 8_8_8_8 (range clamped to 0-1)", format);
+    }
+    else if (format != 6)
     {
         LogOnce("Resolve to format %u is not supported yet (cleared only)", format);
         supported = false;
