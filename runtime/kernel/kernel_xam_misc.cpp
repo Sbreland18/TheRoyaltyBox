@@ -42,8 +42,7 @@ namespace
     //     0xB0010 session create, 0xB0011 session delete, 0xB0012 session join local,
     //     0xB0014 session start, 0xB0015 session end, 0xB0071 (unnamed): read only, success.
     //     0xB0041 get context: writes 0 to the context's value (+4) and fails (X_E_FAIL).
-    //   XMP 0xFA: 0x7001A set playback controller: success. 0x7001B get playback controller
-    //     (12 bytes: client, u32* controller, u32* locked): writes 0 to both, success.
+    //   XMP 0xFA: XmpMessage below.
     // Title senders: 0xB0006 sub_82B5A5B8 (0x82B5A600); 0xB0010 / 0xB0012 after
     // XamSessionRefObjByHandle (0x82CD1B80, 0x82CD1E44); 0xB0014 0x82CD2144, which retried it
     // thousands of times while it failed; 0x7001A sub_82CD61D0 (0x82CD6230) and 0x7001B
@@ -116,6 +115,171 @@ namespace
         return X_STATUS_SUCCESS;
     }
 
+    void BroadcastNotification(uint32_t id, uint32_t param); // below, with the listeners
+
+    // XMP 0xFA, the dashboard music player, after Xenia's XmpApp (apps/xmp_app.cc): its state
+    // (idle 0, playing 1, paused 2), volume, playback controller and behaviour, and title
+    // playlists (handles only: songs are not played, as in Xenia). Every buffer is big-endian
+    // dwords whose first is the XMP client (2 for the title). Pocketbike Racer polls the state
+    // (0x70009), stops (0x70004) and sets the volume (0x7000C) every frame while the music
+    // player is idle; with every message failing it retried thousands of times per minute.
+    struct XmpState
+    {
+        uint32_t state = 0, playback_client = 0, playback_mode = 0, repeat_mode = 0, flags = 0;
+        float volume = 1.0f;
+        uint32_t next_handle = 1, active_playlist = 0;
+        std::unordered_map<uint32_t, std::vector<std::string>> playlists; // handle -> song paths
+    };
+    std::mutex g_xmp_mutex;
+    XmpState g_xmp;
+
+    std::string ReadGuestUtf16(uint32_t addr)
+    {
+        std::string out;
+        for (uint32_t i = 0; addr != 0 && i < 260; i++)
+        {
+            const uint16_t c = GuestMemory::Read16(addr + 2 * i);
+            if (c == 0)
+                break;
+            out.push_back(c < 0x80 ? char(c) : '?');
+        }
+        return out;
+    }
+
+    uint32_t XmpMessage(uint32_t message, uint32_t buffer, uint32_t length, bool& handled)
+    {
+        (void)length; // Xenia: 0 (XMsgInProcessCall) or the struct's size
+        handled = true;
+        auto arg = [&](uint32_t i) { return buffer != 0 ? GuestMemory::Read32(buffer + 4 * i) : 0u; };
+        auto out = [](uint32_t ptr, uint32_t value) {
+            if (ptr != 0)
+                GuestMemory::Write32(ptr, value);
+        };
+        uint32_t notify = 0, notify_param = 0;
+        uint32_t result = X_STATUS_SUCCESS;
+        {
+            std::lock_guard lock(g_xmp_mutex);
+            switch (message)
+            {
+            case 0x00070002: // XMPPlayTitlePlaylist(client, u32* storage -> playlist handle, song)
+            {
+                const uint32_t storage = arg(1), handle = storage != 0 ? GuestMemory::Read32(storage) : 0;
+                auto it = g_xmp.playlists.find(handle);
+                if (it == g_xmp.playlists.end())
+                {
+                    result = 0x80070490; // X_E_NOTFOUND
+                    break;
+                }
+                LOG_KERNEL(INFO, "XMP: play title playlist %08X (%zu songs; not played, as in Xenia)%s%s", handle, it->second.size(),
+                           it->second.empty() ? "" : ", first ", it->second.empty() ? "" : it->second[0].c_str());
+                g_xmp.active_playlist = handle;
+                g_xmp.state = 1;
+                notify = 0x0A000001, notify_param = 1;
+                break;
+            }
+            case 0x00070003: // XMPContinue
+                if (g_xmp.state == 2)
+                    g_xmp.state = 1;
+                notify = 0x0A000001, notify_param = g_xmp.state;
+                break;
+            case 0x00070004: // XMPStop(client, flags)
+                g_xmp.active_playlist = 0;
+                if (g_xmp.state != 0)
+                    notify = 0x0A000001, notify_param = 0;
+                g_xmp.state = 0;
+                break;
+            case 0x00070005: // XMPPause
+                if (g_xmp.state == 1)
+                    g_xmp.state = 2;
+                notify = 0x0A000001, notify_param = g_xmp.state;
+                break;
+            case 0x00070006: // XMPNext
+            case 0x00070007: // XMPPrevious
+                if (g_xmp.active_playlist == 0)
+                    result = 0x80070490;
+                else
+                    g_xmp.state = 1, notify = 0x0A000001, notify_param = 1;
+                break;
+            case 0x00070008: // XMPSetPlaybackBehavior(client, mode, repeat, flags)
+                g_xmp.playback_mode = arg(1), g_xmp.repeat_mode = arg(2), g_xmp.flags = arg(3);
+                notify = 0x0A000002;
+                break;
+            case 0x00070009: // XMPGetStatus(client, u32* state)
+                out(arg(1), g_xmp.state);
+                break;
+            case 0x0007000B: // XMPGetVolume(client, float* volume)
+            {
+                uint32_t bits;
+                memcpy(&bits, &g_xmp.volume, 4);
+                out(arg(1), bits);
+                break;
+            }
+            case 0x0007000C: // XMPSetVolume(client, float volume)
+            {
+                const uint32_t bits = arg(1);
+                memcpy(&g_xmp.volume, &bits, 4);
+                break;
+            }
+            case 0x0007000D: // XMPCreateTitlePlaylist(client, storage, storage size, songs, count, name, flags, u32* song handles, u32* playlist handle)
+            {
+                const uint32_t storage = arg(1), songs = arg(3), count = std::min(arg(4), 1024u), song_handles = arg(7);
+                const uint32_t playlist_out = arg(8);
+                std::vector<std::string> paths;
+                for (uint32_t i = 0; songs != 0 && i < count; i++)
+                {
+                    paths.push_back(ReadGuestUtf16(GuestMemory::Read32(songs + 36 * i)));
+                    if (song_handles != 0)
+                        GuestMemory::Write32(song_handles + 4 * i, ++g_xmp.next_handle);
+                }
+                // Xenia stores the storage pointer as the playlist handle the title passes back.
+                const uint32_t handle = storage != 0 ? storage : ++g_xmp.next_handle;
+                LOG_KERNEL(INFO, "XMP: title playlist %08X with %u songs%s%s", handle, count, paths.empty() ? "" : ", first ",
+                           paths.empty() ? "" : paths[0].c_str());
+                g_xmp.playlists[handle] = std::move(paths);
+                if (storage != 0)
+                    GuestMemory::Write32(storage, handle);
+                out(playlist_out, handle);
+                notify = 0x0A000001, notify_param = g_xmp.state;
+                break;
+            }
+            case 0x0007000E: // XMPGetInfo: no song is ever playing here
+                result = X_E_FAIL;
+                break;
+            case 0x00070013: // XMPDeleteTitlePlaylist(client, u32* storage)
+            {
+                const uint32_t storage = arg(1), handle = storage != 0 ? GuestMemory::Read32(storage) : 0;
+                if (g_xmp.playlists.erase(handle) == 0)
+                    result = 0x80070490;
+                else if (g_xmp.active_playlist == handle)
+                    g_xmp.active_playlist = 0, g_xmp.state = 0;
+                break;
+            }
+            case 0x0007001A: // XMPSetPlaybackController(client, controller, playback client)
+                g_xmp.playback_client = arg(2);
+                notify = 0x0A000003, notify_param = g_xmp.playback_client == 0 ? 1 : 0;
+                break;
+            case 0x0007001B: // XMPGetPlaybackController(client, u32* controller, u32* locked)
+                out(arg(1), 0);
+                out(arg(2), 0);
+                break;
+            case 0x00070029: // XMPGetPlaybackBehavior(client, u32* mode, u32* repeat, u32* flags)
+                out(arg(1), g_xmp.playback_mode);
+                out(arg(2), g_xmp.repeat_mode);
+                out(arg(3), g_xmp.flags);
+                break;
+            case 0x0007002E: // storage size for a playlist of `count` songs (client, count, u32* size)
+                out(arg(2), 4 + arg(1) * 128);
+                break;
+            default:
+                handled = false;
+                return X_E_FAIL;
+            }
+        }
+        if (notify != 0)
+            BroadcastNotification(notify, notify_param);
+        return result;
+    }
+
     uint32_t HandleMessage(uint32_t app, uint32_t message, uint32_t buffer, uint32_t length, bool& handled)
     {
         handled = true;
@@ -137,21 +301,8 @@ namespace
         }
         else if (app == 0xFA)
         {
-            switch (message)
-            {
-            case 0x0007001A:
-                return X_STATUS_SUCCESS;
-            case 0x0007001B:
-                // XMsgInProcessCall passes length 0 (Xenia's handler accepts 0 or 12).
-                if (buffer != 0 && (length == 0 || length >= 12))
-                {
-                    if (const uint32_t controller = GuestMemory::Read32(buffer + 4); controller != 0)
-                        GuestMemory::Write32(controller, 0);
-                    if (const uint32_t locked = GuestMemory::Read32(buffer + 8); locked != 0)
-                        GuestMemory::Write32(locked, 0);
-                }
-                return X_STATUS_SUCCESS;
-            }
+            if (const uint32_t result = XmpMessage(message, buffer, length, handled); handled)
+                return result;
         }
         handled = false;
         return IsKnownApp(app) ? X_E_FAIL : Xam::X_E_INVALIDARG; // Xenia: unknown message / app
@@ -291,6 +442,14 @@ namespace
             return;
         l.queue.emplace_back(id, param);
         Kernel::SetEventHandle(handle);
+    }
+
+    // Every listener whose mask takes the notification (Xenia KernelState::BroadcastNotification).
+    void BroadcastNotification(uint32_t id, uint32_t param)
+    {
+        std::lock_guard lock(g_notify_mutex);
+        for (auto& [handle, l] : g_listeners)
+            EnqueueNotification(handle, l, id, param);
     }
 }
 
