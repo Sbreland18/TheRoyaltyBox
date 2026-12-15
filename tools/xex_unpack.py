@@ -206,29 +206,37 @@ def unpack(d):
     # The new header (XexTool's layout).
     count = len(headers)
     table_end = 24 + 8 * count
-    if sec_off != table_end:
-        raise XexError("security info at 0x%X, not after the header table (0x%X)" % (sec_off, table_end))
-    # The security info and the optional headers' data that follow it with no gap move 0x80
-    # bytes later; the zero gap after them gives up 0x80 bytes; data after the gap stays.
-    blocks = []
-    for key, value in headers:
-        low = key & 0xFF
-        if low in (0, 1):
-            continue  # an inline value
-        blocks.append((value, value + (be32(d, value) if low == 0xFF else 4 * low)))
-    gap = sec_off + SEC_PAGE_COUNT + 4 + 24 * be32(d, sec_off + SEC_PAGE_COUNT)
-    for start, end in sorted(blocks):
-        if start <= gap + 16:  # contiguous (allowing alignment)
-            gap = max(gap, end)
-    if any(d[gap:gap + SHIFT]) or gap + SHIFT > pe_off:
-        raise XexError("no 0x%X zero bytes after the header data at 0x%X" % (SHIFT, gap))
-    h = bytearray(d[:table_end] + bytes(SHIFT) + d[table_end:gap] + d[gap + SHIFT:pe_off])
-    new_sec = sec_off + SHIFT
+    if sec_off == table_end:
+        # The security info and the optional headers' data that follow it with no gap move 0x80
+        # bytes later; the zero gap after them gives up 0x80 bytes; data after the gap stays.
+        blocks = []
+        for key, value in headers:
+            low = key & 0xFF
+            if low in (0, 1):
+                continue  # an inline value
+            blocks.append((value, value + (be32(d, value) if low == 0xFF else 4 * low)))
+        gap = sec_off + SEC_PAGE_COUNT + 4 + 24 * be32(d, sec_off + SEC_PAGE_COUNT)
+        for start, end in sorted(blocks):
+            if start <= gap + 16:  # contiguous (allowing alignment)
+                gap = max(gap, end)
+        if any(d[gap:gap + SHIFT]) or gap + SHIFT > pe_off:
+            raise XexError("no 0x%X zero bytes after the header data at 0x%X" % (SHIFT, gap))
+        h = bytearray(d[:table_end] + bytes(SHIFT) + d[table_end:gap] + d[gap + SHIFT:pe_off])
+        shift = SHIFT
+        for i, (key, value) in enumerate(headers):
+            if key & 0xFF not in (0, 1) and value < gap:  # a pointer into the moved part
+                struct.pack_into(">I", h, 24 + 8 * i + 4, value + SHIFT)
+    elif sec_off == table_end + SHIFT and not any(d[table_end:sec_off]):
+        # Already in that layout (Big Bumpin's retail default.xex has the 0x80 zero bytes after
+        # its header table): the header keeps its offsets.
+        h = bytearray(d[:pe_off])
+        shift = 0
+    else:
+        raise XexError("security info at 0x%X, neither after the header table (0x%X) nor 0x%X zero "
+                       "bytes later" % (sec_off, table_end, SHIFT))
+    new_sec = sec_off + shift
     struct.pack_into(">I", h, 16, new_sec)
-    for i, (key, value) in enumerate(headers):
-        if key & 0xFF not in (0, 1) and value < gap:  # a pointer into the moved part
-            struct.pack_into(">I", h, 24 + 8 * i + 4, value + SHIFT)
-    new_ffi = opt[FILE_FORMAT_INFO] + SHIFT
+    new_ffi = opt[FILE_FORMAT_INFO] + shift
     struct.pack_into(">H", h, new_ffi + 4, 0)
     if compression == 2:
         struct.pack_into(">H", h, new_ffi + 6, 0)  # now uncompressed: the data is the image
