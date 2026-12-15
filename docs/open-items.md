@@ -42,3 +42,12 @@
   LESS -> LEQUAL) for far-plane composites. Revisit if a title relies on a strict test there.
 * Point-sprite vertex shaders export a point size (oPts) that is dropped: points draw one
   pixel wide. Expand point lists to quads if a title's particles need it.
+* Vertex fetches with a computed index: Sneak King's particle quads (VS FC8DAAA0B40330FF)
+  fetch one record per quad at vertex index × 0.25. The translation reads each `vfetch` as a
+  per-vertex attribute, so these draws are skipped ("Draw reads past vertex buffer"). They need
+  the vfetch index operand honoured (a buffer read in the shader), or CPU expansion.
+* Big Bumpin' Create Character starts a second executable (`XamLoaderLaunchTitle(82711200)`),
+  and the runner exits with code 6. Supporting it means recompiling that executable as well
+  (Phase 3 scope question).
+* Signed texture components are sampled as unsigned. Render-target pitches other than 1280 are
+  drawn into the 1280x720 logical target. Both are logged once.
