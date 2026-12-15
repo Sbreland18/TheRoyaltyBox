@@ -161,6 +161,13 @@ namespace
         int host_suspends = 0;      // host->Suspend calls not yet resumed (g_dispatch)
         bool resume_pending = false; // resumed while running; its next self-suspend returns (g_dispatch)
         bool started = false;
+        // Start gate (ExCreateThread without CREATE_SUSPENDED): the new thread waits until its
+        // creator blocks or yields, sets its affinity, or kStartGateTimeout passes, as on the
+        // console, where the creator keeps its hardware thread until then. Started at once, the
+        // BlitzWare file workers read their PCR processor number before the creator's
+        // KeSetAffinityThread, took queue index -1 and waited on the wrong event: the first
+        // package load never finished (start-up stalls, docs/phase2-first-frame.md). g_dispatch.
+        uint32_t gate_creator = 0; // creator's thread id while the gate is closed, 0 = open
         uint32_t affinity = 0, priority = 0, disable_boost = 0;
         uint32_t exit_code = 0;
         PPCContext* ctx = nullptr;
@@ -177,6 +184,37 @@ namespace
 
     std::mutex g_dispatch;
     std::condition_variable g_dispatch_cv;
+    constexpr auto kStartGateTimeout = std::chrono::milliseconds(50);
+    std::vector<Thread*> g_gated; // threads whose start gate is closed (g_dispatch)
+
+    // Open the start gates of the threads `creator` made (g_dispatch held): it is about to
+    // block or yield.
+    void OpenStartGatesLocked(uint32_t creator)
+    {
+        if (creator == 0 || g_gated.empty())
+            return;
+        bool opened = false;
+        for (auto it = g_gated.begin(); it != g_gated.end();)
+            if ((*it)->gate_creator == creator)
+            {
+                (*it)->gate_creator = 0;
+                it = g_gated.erase(it);
+                opened = true;
+            }
+            else
+                ++it;
+        if (opened)
+            g_dispatch_cv.notify_all();
+    }
+
+    void OpenStartGateLocked(Thread* t)
+    {
+        if (t->gate_creator == 0)
+            return;
+        t->gate_creator = 0;
+        g_gated.erase(std::remove(g_gated.begin(), g_gated.end(), t), g_gated.end());
+        g_dispatch_cv.notify_all();
+    }
 
     std::mutex g_table_mutex;
     std::unordered_map<uint32_t, std::shared_ptr<Object>> g_handles;   // handle -> object
@@ -398,6 +436,7 @@ namespace
         const auto deadline = Deadline(timeout_ptr);
         std::unique_lock lock(g_dispatch);
         const uint32_t self = CurrentThreadIdLocked();
+        OpenStartGatesLocked(self);
         for (;;)
         {
             if (ApcPendingLocked(alertable))
@@ -553,6 +592,8 @@ namespace
         t_thread = t;
         {
             std::unique_lock lock(g_dispatch);
+            if (t->gate_creator != 0 && !g_dispatch_cv.wait_for(lock, kStartGateTimeout, [&] { return t->gate_creator == 0; }))
+                OpenStartGateLocked(t); // the creator kept running: start anyway
             g_dispatch_cv.wait(lock, [&] { return t->suspend_count <= 0; });
             t->started = true;
         }
@@ -560,7 +601,7 @@ namespace
     }
 
     std::shared_ptr<Thread> CreateThreadObject(uint32_t entry, uint32_t r3, uint32_t r4, uint32_t stack_size,
-                                               bool suspended, size_t host_stack)
+                                               bool suspended, size_t host_stack, uint32_t affinity = 0, uint32_t gate_creator = 0)
     {
         auto t = std::make_shared<Thread>();
         t->type = kTypeThread;
@@ -586,6 +627,16 @@ namespace
         GuestMemory::Write32(t->guest_addr + kThreadTls, t->tls);
         GuestMemory::Write32(t->pcr + kPcrCurrentThread, t->guest_addr);
         GuestMemory::Write32(t->guest_addr + kThreadId, t->id);
+        // Affinity and the PCR processor number before the thread can run (they were set after
+        // the host thread started, racing the thread's first PCR read).
+        t->affinity = affinity;
+        SetPcrProcessor(t->pcr, ProcessorFromAffinity(affinity));
+        if (gate_creator != 0)
+        {
+            std::lock_guard lock(g_dispatch);
+            t->gate_creator = gate_creator;
+            g_gated.push_back(t.get());
+        }
         {
             std::lock_guard lock(g_table_mutex);
             g_threads.emplace(t->id, t);
@@ -1203,14 +1254,14 @@ PPC_FUNC(__imp__ExCreateThread)
     const uint32_t entry = startup != 0 ? startup : routine;
     const uint32_t r3 = startup != 0 ? routine : context;
     const uint32_t r4 = startup != 0 ? context : 0;
-    auto t = CreateThreadObject(entry, r3, r4, stack_size, (flags & X_CREATE_SUSPENDED) != 0, kHostStackSize);
+    const bool suspended = (flags & X_CREATE_SUSPENDED) != 0;
+    auto t = CreateThreadObject(entry, r3, r4, stack_size, suspended, kHostStackSize, flags >> 24,
+                                suspended ? 0 : Kernel::CurrentThreadId());
     if (t == nullptr)
     {
         ctx.r3.u64 = X_STATUS_NO_MEMORY;
         return;
     }
-    t->affinity = flags >> 24;
-    SetPcrProcessor(t->pcr, ProcessorFromAffinity(t->affinity));
     const uint32_t h = AddHandle(t); // also keeps the thread alive when the object is returned
     if (handle_out != 0)
         GuestMemory::Write32(handle_out, (flags & X_CREATE_RETURN_OBJECT) != 0 ? t->guest_addr : h);
@@ -1366,6 +1417,7 @@ PPC_FUNC(__imp__KeDelayExecutionThread)
     bool apc = false;
     {
         std::unique_lock lock(g_dispatch);
+        OpenStartGatesLocked(CurrentThreadIdLocked());
         if (alertable)
         {
             if (deadline)
@@ -1423,6 +1475,10 @@ PPC_FUNC(__imp__NtYieldExecution)
 {
     (void)base;
     IMPORT_ENTER(NtYieldExecution);
+    {
+        std::lock_guard lock(g_dispatch);
+        OpenStartGatesLocked(CurrentThreadIdLocked());
+    }
     std::this_thread::yield();
     ctx.r3.u64 = X_STATUS_SUCCESS;
 }
@@ -1445,6 +1501,10 @@ PPC_FUNC(__imp__KeSetAffinityThread)
     const uint32_t previous = t->affinity;
     t->affinity = ctx.r4.u32;
     SetPcrProcessor(t->pcr, ProcessorFromAffinity(t->affinity));
+    {
+        std::lock_guard lock(g_dispatch);
+        OpenStartGateLocked(t.get()); // placed by its creator: it may start
+    }
     ctx.r3.u64 = previous;
 }
 

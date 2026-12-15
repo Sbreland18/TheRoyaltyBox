@@ -65,7 +65,11 @@ struct PushConstants
 #else
 #define g_LoopConstant(i) g_LoopConstants[(i) / 4][(i) % 4]
 #endif
+// Loop constant (Xenia's ucode.h / shader translators): count bits 0-7, aL's start value bits
+// 8-15, its step (signed) bits 16-23.
 #define xenosLoopCount(i) int(g_LoopConstant(i) & 0xFF)
+#define xenosLoopStart(i) int((g_LoopConstant(i) >> 8) & 0xFF)
+#define xenosLoopStep(i) ((int(g_LoopConstant(i) << 8)) >> 24)
 
 #define g_SpecConstants() g_SpecConstantsValue
 
