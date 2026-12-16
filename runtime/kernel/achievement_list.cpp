@@ -12,6 +12,7 @@ namespace
 {
     std::atomic<bool> g_open{false};
     std::atomic<int> g_selected{0};
+    std::atomic<void (*)()> g_on_closed{nullptr}; // set while the title's call has it open
 }
 
 namespace Port::AchievementList
@@ -34,7 +35,22 @@ namespace Port::AchievementList
             g_open = false;
             Kernel::SetClocksStopped(false);
             LOG_PATCH(INFO, "Achievement list: closed");
+            if (auto* on_closed = g_on_closed.exchange(nullptr))
+                on_closed();
         }
+    }
+
+    bool OpenForTitle(void (*on_closed)())
+    {
+        if (Port::Photo::Active())
+            return false;
+        bool expected = false;
+        if (!g_open.compare_exchange_strong(expected, true))
+            return false;
+        g_on_closed = on_closed;
+        Kernel::SetClocksStopped(true);
+        LOG_PATCH(INFO, "Achievement list: opened by the title (world frozen)");
+        return true;
     }
 
     bool IsOpen()

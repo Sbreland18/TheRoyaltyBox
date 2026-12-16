@@ -20,4 +20,7 @@ namespace Port::AchievementList
     // The selected row; the GPU thread keeps it in range of the list.
     int Selected();
     void SetSelected(int row);
+    // Opened by the title (XamShowAchievementsUI): opens the list unless it is already open or
+    // Photo Mode is on (then false). on_closed runs once, on the thread that closes the list.
+    bool OpenForTitle(void (*on_closed)());
 }
