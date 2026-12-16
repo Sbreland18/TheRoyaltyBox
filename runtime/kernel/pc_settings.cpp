@@ -325,8 +325,8 @@ namespace
                              {"Unlock sound", "AchievementSound", Store::Graphics, kOnOff, "The chime with the pop-up."},
                              {"In the pause menu", "AchievementsInPauseMenu", Store::Graphics, kOnOff,
                               "An Achievements entry in the pause menu.", true},
-                             {"PC Settings in Options", "PcSettingsInOptions", Store::Graphics, kOnOff,
-                              "This page's entry in the Options menu. Off: edit graphics.ini instead.", true},
+                             {"PC Settings in menus", "PcSettingsInOptions", Store::Graphics, kOnOff,
+                              "A PC SETTINGS entry in the Options and pause menus. Off: open this page with F10 or Back+Start.", true},
                          }});
             return p;
         }();

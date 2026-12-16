@@ -107,9 +107,9 @@ PerformanceOverlay = off
 AchievementPopups = on
 AchievementPosition = bottom_center
 AchievementSound = on
-# A PC Settings entry in the game's Options menu, in the row the Xbox 360 used to choose a storage
-# device: it opens the port's settings (display, graphics, effects, audio, controls with key
-# bindings, achievements), saved to this file, bindings.ini and audio.ini. off: the original row.
+# A PC SETTINGS entry in the game's Options and pause menus: it opens the port's settings
+# (display, graphics, effects, audio, controls with key bindings, achievements), saved to this
+# file, bindings.ini and audio.ini; F10 or Back+Start open them too. off: the original menus.
 PcSettingsInOptions = on
 # An Achievements entry in the pause menu (Start), in the row the game keeps for PCs: it opens the
 # achievement list; closing the list returns to the menu. off: the pause menu as on the Xbox 360.
