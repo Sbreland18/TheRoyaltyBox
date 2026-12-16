@@ -12,6 +12,7 @@
 #include <deque>
 #include <functional>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <mutex>
 
@@ -62,6 +63,55 @@ namespace
         const char* name;
         std::vector<RowDef> rows;
     };
+
+#ifndef BK_GAME_ID
+#define BK_GAME_ID "host"
+#endif
+
+    // The Controls page's binding rows: each bindings.ini control, labelled with what it does in
+    // this game. The buttons the manual does not describe keep their pad name.
+    std::vector<std::pair<const char*, const char*>> Bindings()
+    {
+        const std::string game = BK_GAME_ID;
+        if (game == "pocketbikeracer")
+            return {{"Accelerate", "RightTrigger"}, {"Brake, reverse", "LeftTrigger"}, {"Steer left", "MoveLeft"},
+                    {"Steer right", "MoveRight"}, {"Lean forward", "MoveForward"}, {"Lean back", "MoveBack"},
+                    {"Half steering", "Walk"}, {"Powerslide", "A"}, {"Boost", "B"}, {"Use gadget", "X"},
+                    {"Taunt", "Y"}, {"Previous gadget", "LB"}, {"Next gadget", "RB"}, {"Camera, menu up", "DpadUp"},
+                    {"Camera, menu down", "DpadDown"}, {"Look left, menu left", "DpadLeft"},
+                    {"Look right, menu right", "DpadRight"}, {"Pause", "Start"}, {"Back button", "Back"},
+                    {"Left stick click", "LeftStickClick"}, {"Right stick click", "RightStickClick"},
+                    {"Look up", "LookUp"}, {"Look down", "LookDown"}, {"Look left", "LookLeft"},
+                    {"Look right", "LookRight"}, {"Menu back", "MenuBack"}};
+        if (game == "sneakking")
+            return {{"Move forward", "MoveForward"}, {"Move back", "MoveBack"}, {"Move left", "MoveLeft"},
+                    {"Move right", "MoveRight"}, {"Walk", "Walk"}, {"Surprise, flourish, accept", "A"},
+                    {"Hide, special action", "Y"}, {"Sneak (Free Play), run (Challenge)", "RightTrigger"},
+                    {"First-person view", "LeftStickClick"}, {"Camera zoom", "RightStickClick"}, {"Pause menu", "Start"},
+                    {"B button (menu back)", "B"}, {"X button", "X"}, {"Back button", "Back"},
+                    {"Left trigger", "LeftTrigger"}, {"Left bumper", "LB"}, {"Right bumper", "RB"},
+                    {"D-pad up", "DpadUp"}, {"D-pad down", "DpadDown"}, {"D-pad left", "DpadLeft"},
+                    {"D-pad right", "DpadRight"}, {"Camera up", "LookUp"}, {"Camera down", "LookDown"},
+                    {"Camera left", "LookLeft"}, {"Camera right", "LookRight"}, {"Menu back", "MenuBack"}};
+        if (game == "bigbumpin")
+            return {{"Steer forward", "MoveForward"}, {"Steer back", "MoveBack"}, {"Steer left", "MoveLeft"},
+                    {"Steer right", "MoveRight"}, {"Half steering", "Walk"}, {"Accelerate, boost", "A"},
+                    {"Horn, taunt", "B"}, {"Pause", "Start"}, {"X button", "X"}, {"Y button", "Y"},
+                    {"Left bumper", "LB"}, {"Right bumper", "RB"}, {"Left trigger", "LeftTrigger"},
+                    {"Right trigger", "RightTrigger"}, {"Back button", "Back"}, {"Left stick click", "LeftStickClick"},
+                    {"Right stick click", "RightStickClick"}, {"D-pad up", "DpadUp"}, {"D-pad down", "DpadDown"},
+                    {"D-pad left", "DpadLeft"}, {"D-pad right", "DpadRight"}, {"Camera up", "LookUp"},
+                    {"Camera down", "LookDown"}, {"Camera left", "LookLeft"}, {"Camera right", "LookRight"},
+                    {"Menu back", "MenuBack"}};
+        return {{"A button", "A"}, {"B button", "B"}, {"X button", "X"}, {"Y button", "Y"}, {"Left bumper", "LB"},
+                {"Right bumper", "RB"}, {"Left trigger", "LeftTrigger"}, {"Right trigger", "RightTrigger"},
+                {"Start", "Start"}, {"Back button", "Back"}, {"Left stick click", "LeftStickClick"},
+                {"Right stick click", "RightStickClick"}, {"D-pad up", "DpadUp"}, {"D-pad down", "DpadDown"},
+                {"D-pad left", "DpadLeft"}, {"D-pad right", "DpadRight"}, {"Move forward", "MoveForward"},
+                {"Move back", "MoveBack"}, {"Move left", "MoveLeft"}, {"Move right", "MoveRight"}, {"Walk", "Walk"},
+                {"Look up", "LookUp"}, {"Look down", "LookDown"}, {"Look left", "LookLeft"}, {"Look right", "LookRight"},
+                {"Menu back", "MenuBack"}};
+    }
 
     const std::vector<Page>& Pages()
     {
@@ -133,6 +183,10 @@ namespace
                                {"NVIDIA DLSS 3x", "dlss_3x"}, {"NVIDIA DLSS 4x", "dlss_4x"}, {"NVIDIA DLSS 6x", "dlss_6x"}},
                               "Frames shown per frame rendered (DirectX 12). DLSS needs a GeForce RTX 40 or later; above 2x, an "
                               "RTX 50."},
+                             {"DirectX 12 Agility SDK", "AgilitySdk", Store::Graphics, kOnOff,
+                              "The Agility SDK runtime next to the game, for Shader Model 6.10 and newer ray queries. Off: "
+                              "Windows's own DirectX 12.",
+                              true},
                          }});
             p.push_back({"Ray Tracing",
                          {
@@ -144,6 +198,9 @@ namespace
                               "Shadows traced from the game's lights, in place of none."},
                              {"Soft shadows", "RtSoftShadows", Store::Graphics, kOnOff,
                               "Shadows that soften with distance from what casts them, denoised by NRD SIGMA."},
+                             {"Light size", "RtLightRadius", Store::Graphics,
+                              {{"0.5", "0.5"}, {"1", "1"}, {"2", "2"}, {"4", "4"}, {"8", "8"}, {"16", "16"}, {"32", "32"}, {"64", "64"}},
+                              "The radius of each light for soft shadows, in world units. Larger: softer shadows."},
                              {"Ambient occlusion", "RtAo", Store::Graphics, kOnOff, "Darkens creases and corners where light reaches less."},
                              {"Reflections", "RtReflections", Store::Graphics, kOnOff, "Traced reflections on shiny surfaces."},
                              {"Global illumination", "RtGi", Store::Graphics, kOnOff, "Light that bounces off walls and floors."},
@@ -151,6 +208,8 @@ namespace
                               "Reuses good light paths between pixels and frames: cleaner global illumination for the same cost."},
                              {"Path tracing", "RtPathTracing", Store::Graphics, kOnOff,
                               "Traces full light paths for the bounced light (with ReSTIR). The most demanding setting."},
+                             {"Static geometry cache", "RtStaticCache", Store::Graphics, kOnOff,
+                              "Keeps still geometry the camera has seen, so what is off screen still casts shadows."},
                              {"Bounces", "RtBounces", Store::Graphics, Range(1, 8, 1),
                               "How many times a path-traced ray bounces. More: brighter, slower."},
                              {"Denoising", "", Store::Header, {}, ""},
@@ -162,12 +221,18 @@ namespace
                               "AMD's denoiser for the traced lighting, in NRD's place."},
                              {"DXR 1.2", "", Store::Header, {}, ""},
                              {"Shader Execution Reordering", "RtSer", Store::Graphics, kOnOff,
-                              "Sorts rays by what they hit before shading them. Measured in Rock Bottom on an RTX 5090: 0.3 ms slower, so it is off by default.", true},
+                              "Sorts rays by what they hit before shading them. Off by default: it measured slower than without on an RTX 5090.", true},
                              {"Opacity micromaps", "OpacityMicromaps", Store::Graphics, kOnOff,
                               "Faster rays through alpha-tested surfaces (fences, foliage).", true},
                              {"Neural", "", Store::Header, {}, ""},
                              {"Neural Radiance Cache", "RtNrc", Store::Graphics, kOnOff,
                               "A small neural network, trained as you play, ends path-traced rays early with the light it learnt."},
+                             {"Cache brightness", "RtNrcRadiance", Store::Graphics,
+                              {{"0.01", "0.01"}, {"0.1", "0.1"}, {"0.5", "0.5"}, {"1", "1"}, {"2", "2"}, {"10", "10"}, {"100", "100"}},
+                              "The Neural Radiance Cache's average radiance of a bright scene. Applies when the cache is next made."},
+                             {"Cache detail", "RtNrcFeatureSize", Store::Graphics,
+                              {{"0.25", "0.25"}, {"0.5", "0.5"}, {"1", "1"}, {"2", "2"}, {"4", "4"}, {"8", "8"}, {"16", "16"}, {"64", "64"}},
+                              "The smallest detail the cache resolves, in world units. Applies when the cache is next made."},
                              {"Neural textures", "NeuralTextures", Store::Graphics, kOnOff,
                               "Loads .ntc texture packs from the mods folder, decoded on the GPU.", true},
                              {"Neural textures as BC7", "NeuralTexturesBc7", Store::Graphics, kOnOff,
@@ -186,7 +251,7 @@ namespace
             p.push_back({"Effects",
                          {
                              {"Head bob", "HeadBob", Store::Graphics, kOnOff, "The camera's bob while moving.", true},
-                             {"Camera shake", "CameraShake", Store::Graphics, kOnOff, "The camera's kick when Ethan is hurt.", true},
+                             {"Camera shake", "CameraShake", Store::Graphics, kOnOff, "The camera's shake on hits and crashes.", true},
                              {"Motion blur", "MotionBlur", Store::Graphics, kOnOff, "The blur of fast camera movement.", true},
                              {"Bloom", "Bloom", Store::Graphics, kOnOff, "The glow around bright lights.", true},
                              {"Depth of field", "DepthOfField", Store::Graphics, kOnOff, "The blur of what is out of focus.", true},
@@ -203,6 +268,12 @@ namespace
                               "The language of the game's text, menus and subtitles.", true},
                              {"Photo Mode", "PhotoMode", Store::Graphics, kOnOff,
                               "F9, or Back + right stick click, freezes the game and frees the camera."},
+                             {"Network and menus", "", Store::Header, {}, ""},
+                             {"System Link without a network", "SystemLinkOffline", Store::Graphics, kOnOff,
+                              "A virtual LAN inside the game, so a System Link match can be hosted alone. Nothing leaves the PC.",
+                              true},
+                             {"Hide Xbox LIVE menu entries", "HideLiveMenuEntries", Store::Graphics, kOnOff,
+                              "Removes the main menu's Xbox LIVE and Leaderboard rows, which only lead to sign-in prompts.", true},
                          }});
             p.push_back({"Audio",
                          {
@@ -235,40 +306,11 @@ namespace
                               {"Button prompts", "ButtonPrompts", Store::Owned,
                                {{"Automatic", "auto"}, {"Xbox", "xbox"}, {"PlayStation", "playstation"}},
                                "Automatic follows the controller used last."},
-                              {"Sprint", "SprintMode", Store::Owned, {{"Hold", "hold"}, {"Toggle", "toggle"}},
-                               "Hold: sprint while LB is held. Toggle: a press sprints until you stop moving or press it again."},
                               {"Keyboard and mouse", "", Store::Header, {}, ""},
                           }};
-            // Every control of bindings.ini, with what it does in Condemned 2.
-            const std::pair<const char*, const char*> kBinds[] = {
-                {"Move forward", "MoveForward"},
-                {"Move back", "MoveBack"},
-                {"Move left", "MoveLeft"},
-                {"Move right", "MoveRight"},
-                {"Walk", "Walk"},
-                {"Sprint", "LB"},
-                {"Left fist, zoom, aim", "LeftTrigger"},
-                {"Right fist, fire", "RightTrigger"},
-                {"Action", "A"},
-                {"Flashlight", "B"},
-                {"Forensic tool", "X"},
-                {"Health and ammo check", "Y"},
-                {"Throw", "RB"},
-                {"Hook", "LeftStickClick"},
-                {"Kick", "RightStickClick"},
-                {"Stun gun", "DpadUp"},
-                {"Holster", "DpadDown"},
-                {"D-pad left", "DpadLeft"},
-                {"D-pad right", "DpadRight"},
-                {"Pause menu", "Start"},
-                {"Objectives", "Back"},
-                {"Menu back", "MenuBack"},
-                {"Look up", "LookUp"},
-                {"Look down", "LookDown"},
-                {"Look left", "LookLeft"},
-                {"Look right", "LookRight"},
-            };
-            for (const auto& [label, key] : kBinds)
+            // Every control of bindings.ini, with what it does in this game (its manual, and the
+            // default bindings.ini's notes: runtime/input/default_bindings_<disc>.inc).
+            for (const auto& [label, key] : Bindings())
                 controls.rows.push_back({label, key, Store::Binding, {},
                                          "Enter or A: press the new key or mouse button. Backspace or X: unbind. Left / Right: "
                                          "the first or second input."});
@@ -336,6 +378,18 @@ namespace
             return "Needs Global illumination or Path tracing on.";
         if (k == "NeuralTexturesBc7" && !On("NeuralTextures"))
             return "Needs Neural textures on.";
+        if (k == "RtLightRadius" && !(On("RtShadows") && On("RtSoftShadows")))
+            return "Needs Shadows and Soft shadows on.";
+        if (k == "RtStaticCache" && !On("RtShadows") && !On("RtAo") && !On("RtReflections") && !gi && !pt)
+            return "Needs a ray-traced effect on.";
+        if ((k == "RtNrcRadiance" || k == "RtNrcFeatureSize") && (!On("RtNrc") || !pt))
+            return "Needs Path tracing and Neural Radiance Cache on.";
+        if (k == "HideLiveMenuEntries" && !On("SystemLinkOffline"))
+            return "Needs System Link without a network on (with it off the original menu stays).";
+        // Effects of the earlier port that no hook reads in these games yet: shown, not offered.
+        for (const char* unhooked : {"HeadBob", "CameraShake", "MotionBlur", "Bloom", "DepthOfField", "Letterbox", "SubtitleSize"})
+            if (k == unhooked)
+                return "Not hooked in this game yet: the setting has no effect.";
         return "";
     }
     std::atomic<bool> g_open{false};
@@ -496,6 +550,7 @@ namespace Port::PcSettings
             return;
         g_capturing = false;
         g_open = false;
+        Port::SetHdrCalibrating(false);
         Kernel::SetClocksStopped(false);
         LOG_PATCH(INFO, "PC Settings: closed");
     }
@@ -643,6 +698,14 @@ namespace Port::PcSettings
         v.slot = g_slot;
         v.capturing = g_capturing;
         v.status = g_status;
+#ifdef BK_GAME_TITLE
+        v.title = BK_GAME_TITLE;
+#else
+        v.title = "BurgerKing";
+#endif
+        for (char& c : v.title)
+            c = char(toupper(static_cast<unsigned char>(c)));
+        v.title += " // PC PORT";
         for (const RowDef& row : Pages()[size_t(g_page)].rows)
         {
             RowView r;
@@ -669,6 +732,13 @@ namespace Port::PcSettings
         if (g_row >= 0 && g_row < RowCount(g_page))
         {
             const RowDef& row = Row(g_page, g_row);
+            // The HDR calibration marks (presenter.cpp) are drawn while an HDR level row is
+            // selected, so the level can be set against them.
+            const bool hdr_level = row.store == Store::Graphics && (_stricmp(row.key, "PaperWhite") == 0 ||
+                                                                    _stricmp(row.key, "PeakBrightness") == 0 ||
+                                                                    _stricmp(row.key, "BlackLevel") == 0);
+            if (Port::HdrCalibrating() != (hdr_level && g_open))
+                Port::SetHdrCalibrating(hdr_level && g_open);
             v.help = row.help;
             if (row.restart)
                 v.help += " Applies after restart.";

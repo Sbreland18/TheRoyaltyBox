@@ -23,6 +23,14 @@ namespace Video
     using SwapHandler = std::function<void(const SwapInfo&)>;
     void SetSwapHandler(SwapHandler handler);
 
+    // Called on the GPU command-processor thread while it waits: with the ring empty, and
+    // during a WAIT_REG_MEM stall. The port's panels (PC Settings, the achievement list, Photo
+    // Mode) stop the game clocks, and a title whose loop waits for its clock to move then swaps
+    // no more (Pocketbike Racer): the handler presents the last frame again with the panel on it.
+    // Set before the title starts.
+    using IdleHandler = std::function<void()>;
+    void SetIdleHandler(IdleHandler handler);
+
     // The command processor's state (ring pointers, fences, a WAIT_REG_MEM in progress, the
     // last packets), for the watchdog report.
     void LogGpuState();

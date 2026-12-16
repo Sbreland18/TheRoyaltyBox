@@ -71,6 +71,7 @@ namespace Port::PcSettings
         bool capturing = false;
         std::string help;   // the selected row's description
         std::string status; // the last change ("Saved to graphics.ini", or why it was refused)
+        std::string title;  // the header: the game's name, "// PC PORT"
     };
     // GPU thread.
     View Snapshot();

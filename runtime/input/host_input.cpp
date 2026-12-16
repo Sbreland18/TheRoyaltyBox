@@ -157,7 +157,7 @@ bool HostInput::Init(SDL_Window* window, const std::string& bindings_path)
         LOG_INPUT(ERROR, "SDL_InitSubSystem(GAMEPAD) failed: %s (keyboard and mouse only)", SDL_GetError());
         return false;
     }
-    LOG_INPUT(INFO, "Input: keyboard and mouse on user 0 (click the window to capture the mouse, F10 to release); "
+    LOG_INPUT(INFO, "Input: keyboard and mouse on user 0 (click the window to capture the mouse, F10 to release it and open PC Settings); "
                     "gamepads take users 0-3 as they connect");
     return true;
 }
@@ -402,7 +402,19 @@ void HostInput::HandleEvent(const SDL_Event& e)
         return;
     case SDL_EVENT_KEY_DOWN:
         if (e.key.scancode == SDL_SCANCODE_F10)
+        {
             SetMouseCaptured(false);
+            // F10 also opens and closes PC Settings (the fallback to the game menus' PC SETTINGS
+            // rows); while a binding waits for a key, F10 is that key.
+            if (!e.key.repeat && !Port::PcSettings::Capturing() && !Port::Photo::Active())
+            {
+                if (Port::PcSettings::IsOpen())
+                    Port::PcSettings::Navigate(Port::PcSettings::Nav::Back);
+                else if (!Port::AchievementList::IsOpen())
+                    Port::PcSettings::RequestOpen();
+                return;
+            }
+        }
         if (Port::PcSettings::IsOpen())
         {
             using Port::PcSettings::Nav;
@@ -850,15 +862,26 @@ void HostInput::Update()
 
 void HostInput::UpdatePcSettings(const std::array<Kernel::PadState, kUsers>& pads, uint64_t now_ns)
 {
-    // While open: d-pad or left stick moves (repeating every 120 ms after 350 ms held), A
-    // changes the value (a binding row: waits for a key), X unbinds, bumpers change the page,
-    // B closes (or stops waiting for a key).
+    // Back + Start opens or closes it (the fallback to the game menus' PC SETTINGS rows). While
+    // open: d-pad or left stick moves (repeating every 120 ms after 350 ms held), A changes the
+    // value (a binding row: waits for a key), X unbinds, bumpers change the page, B closes (or
+    // stops waiting for a key).
     using Port::PcSettings::Nav;
     int direction = 0; // 1 up, 2 down, 3 left, 4 right
     for (uint32_t user = 0; user < kUsers; user++)
     {
-        const uint16_t now = pads[user].buttons, pressed = now & ~m_settings_buttons[user];
+        const uint16_t now = pads[user].buttons, before = m_settings_buttons[user], pressed = now & ~before;
         m_settings_buttons[user] = now;
+        constexpr uint16_t kCombo = kBack | kStart;
+        if ((now & kCombo) == kCombo && (before & kCombo) != kCombo && !Port::Photo::Active() &&
+            !Port::AchievementList::IsOpen() && !Port::PcSettings::Capturing())
+        {
+            if (Port::PcSettings::IsOpen())
+                Port::PcSettings::Navigate(Nav::Back);
+            else
+                Port::PcSettings::Open();
+            continue;
+        }
         if (!Port::PcSettings::IsOpen())
             continue;
         if (pressed & kB)

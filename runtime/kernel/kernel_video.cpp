@@ -126,6 +126,8 @@ namespace
     std::atomic<uint64_t> g_vblanks{0};
     std::atomic<uint64_t> g_fences{0};
     Video::SwapHandler g_swap_handler; // set before the title starts, read-only afterwards
+    Video::IdleHandler g_idle_handler; // the same
+    thread_local bool t_command_processor = false; // NullGpuThread: the thread g_idle_handler runs on
     Video::CommandSink* g_sink = nullptr; // likewise
     std::atomic<uint64_t> g_swaps_issued{0}; // VdSwap calls
     // Command processor state for the watchdog report (Video::LogGpuState).
@@ -317,6 +319,8 @@ namespace
                         LOG_GPU(WARN, "  earlier packet: %08X %08X %08X %08X", r.header, r.d0, r.d1, r.d2);
                     }
                 }
+                if (t_command_processor && g_idle_handler)
+                    g_idle_handler();
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
         }
@@ -575,6 +579,7 @@ namespace
         gpu.ctx = &ctx;
         gpu.base = base;
         gpu.stack_top = ctx.r1.u32;
+        t_command_processor = true;
         uint32_t rptr = 0;
         using Clock = std::chrono::steady_clock;
         auto profile_start = Clock::now();
@@ -646,6 +651,8 @@ namespace
             }
             idle_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - idle0).count());
             idle_sleeps++;
+            if (g_idle_handler)
+                g_idle_handler();
             if (g_profile_gpu_thread.load(std::memory_order_relaxed) && Clock::now() - profile_start >= std::chrono::seconds(10))
             {
                 const double total = double(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - profile_start).count());
@@ -897,6 +904,11 @@ void Video::LogGpuState()
 void Video::SetSwapHandler(SwapHandler handler)
 {
     g_swap_handler = std::move(handler);
+}
+
+void Video::SetIdleHandler(IdleHandler handler)
+{
+    g_idle_handler = std::move(handler);
 }
 
 void Video::SetSwapIssuedHandler(SwapIssuedHandler handler)

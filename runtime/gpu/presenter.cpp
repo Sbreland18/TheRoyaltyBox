@@ -415,6 +415,15 @@ void Presenter::OnSwap(const Video::SwapInfo& swap, Rhi::Texture* frame)
     ApplyFrameGeneration();
 }
 
+void Presenter::Represent(Rhi::Texture* frame)
+{
+    m_overlay->OnFrame(SDL_GetTicksNS());
+    ApplyHdrLevels();
+    m_device->EndFrame(frame, Port::Config::Get().vsync ? 1 : 0);
+    if (const uint32_t w = m_pending_width.exchange(0), h = m_pending_height.exchange(0); w != 0 && h != 0)
+        m_device->Resize(w, h);
+}
+
 // graphics.ini FrameGeneration, applied between frames when it changed (the device remakes
 // the swap chain), and its statistics logged every 10 seconds: rendered and
 // displayed frames per second, the time from a frame's simulation start to its present, and
