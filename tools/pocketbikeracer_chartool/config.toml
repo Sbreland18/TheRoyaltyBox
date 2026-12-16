@@ -1,0 +1,37 @@
+# XenonRecomp config for Pocketbike Racer's CharacterTool.xex (Create Character, `pocketbikeracer_chartool`). Paths are relative
+# to this file (XenonRecomp joins them as text: keep them relative, CLAUDE.md section 5). Every
+# address below was found in this executable's own image (CharacterTool_unpacked.xex); none is
+# carried over from default.xex or from the other disc's CharacterTool.
+
+[main]
+file_path = "../../source/pocketbikeracer/CharacterTool_unpacked.xex"   # local only, git-ignored
+out_directory_path = "../../recomp/pocketbikeracer_chartool/generated"          # local only, git-ignored
+switch_table_file_path = "switch_tables.toml"              # XenonAnalyse output
+
+# Optimizations stay OFF until a recompilation runs correctly.
+
+# Register save/restore helpers (tools/find_helpers.py on CharacterTool_unpacked.xex, full
+# instruction sequence matched, 2026-12-15).
+savegprlr_14_address = 0x82282210
+restgprlr_14_address = 0x82282260
+savefpr_14_address   = 0x82282D10
+restfpr_14_address   = 0x82282D5C
+savevmx_14_address   = 0x82287270
+restvmx_14_address   = 0x82287508
+savevmx_64_address   = 0x82287304
+restvmx_64_address   = 0x8228759C
+
+# tools/pdata_scan.py on this image: the C++ EH handler pointer 0x823BBC1C sits in the 2 words before
+# 35 of its 38 exception-flagged .pdata starts and occurs nowhere else in .text; zero words are
+# padding. The function scan skips both.
+invalid_instructions = [
+    { data = 0x823BBC1C, size = 8 },
+    { data = 0x00000000, size = 4 },
+]
+
+# round 28: functions cut short by their own jump tables (no .pdata entry covers them; each runs
+# until the next call target, 822F4690 and 82396210, checked with a bl scan of this image)
+functions = [
+    { address = 0x822F44D8, size = 0x1B8 },
+    { address = 0x82395EF0, size = 0x320 },
+]
