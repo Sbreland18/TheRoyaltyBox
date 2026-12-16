@@ -29,9 +29,12 @@ savevmx_14_address   = 0x823F2C70
 restvmx_14_address   = 0x823F2F08
 savevmx_64_address   = 0x823F2D04
 restvmx_64_address   = 0x823F2F9C
-# longjmp_address / setjmp_address: not searched by find_helpers.py yet (TBD).
-# longjmp_address      =
-# setjmp_address       =
+# setjmp / longjmp (round 31, from this image's disassembly): setjmp 0x823F1EC0 (pdata_scan.py candidate
+# 0x823F1EDC) stores f14-f31 at +0, r13-r31, r1 at +144, cr at +304, lr at +308 and 0 at +312;
+# longjmp 0x823F1B70 (the only function reading +312) restores lr from +308, cr from +304, f14 from +0
+# and r1 from +144. Unnamed, a guest longjmp would return instead of jumping.
+setjmp_address       = 0x823F1EC0
+longjmp_address      = 0x823F1B70
 
 # round 4 (CLAUDE.md section 6): the C++ EH handler pointer 0x825F99EC sits in the 2 words before each of
 # this title's 51 EH .pdata starts (checked in its own image; it occurs nowhere else in .text), and
