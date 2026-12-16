@@ -378,8 +378,16 @@ namespace Xam
         GuestMemory::Write32(overlapped + 0x4, length);
         if (const uint32_t event = GuestMemory::Read32(overlapped + 0xC); event != 0 && !Kernel::SetEventHandle(event))
             LOG_KERNEL(WARN, "XOVERLAPPED %08X: event %08X is not an event", overlapped, event);
+        // The completion routine, as Xenia's KernelState::CompleteOverlappedEx: an APC
+        // routine(result, length, overlapped) on the thread that started the operation (Xenia
+        // finds it through the handle it stores at +0x14; every completion here runs on that
+        // thread), delivered at its next alertable wait. Big Bumpin's CharacterTool passes one
+        // (0x820908A0).
         if (const uint32_t routine = GuestMemory::Read32(overlapped + 0x10); routine != 0)
-            LOG_KERNEL(WARN, "XOVERLAPPED %08X: completion routine %08X not called (APCs are not implemented)", overlapped, routine);
+        {
+            if (!Kernel::QueueApcToCurrentThread(routine, result, length, overlapped))
+                LOG_KERNEL(WARN, "XOVERLAPPED %08X: completion routine %08X dropped (not on a guest thread)", overlapped, routine);
+        }
     }
 
     void CompleteOverlappedImmediate(uint32_t overlapped, uint32_t result)
