@@ -579,6 +579,7 @@ namespace
         using Clock = std::chrono::steady_clock;
         auto profile_start = Clock::now();
         uint64_t busy_ns = 0, idle_ns = 0, idle_sleeps = 0;
+        auto last_packet = Clock::now() - std::chrono::seconds(1); // when the ring last had packets (polling window)
         while (g_gpu_running.load())
         {
             uint32_t ring_phys, ring_log2, writeback_phys;
@@ -592,9 +593,10 @@ namespace
             }
             const uint32_t ring = ring_log2 != 0 ? GuestMemory::PhysicalToGuest(ring_phys) : 0;
             const uint32_t writeback = writeback_phys != 0 ? GuestMemory::PhysicalToGuest(writeback_phys) : 0;
+            const uint32_t ring_mask = ring != 0 ? (1u << (ring_log2 + 1)) - 1 : 0;
             if (ring != 0)
             {
-                const uint32_t ring_dwords = 1u << (ring_log2 + 1);
+                const uint32_t ring_dwords = ring_mask + 1;
                 uint32_t wptr;
                 const auto busy0 = Clock::now();
                 bool any = false;
@@ -609,17 +611,38 @@ namespace
                         GuestMemory::Write32(writeback, rptr);
                 }
                 if (any)
+                {
                     busy_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - busy0).count());
+                    last_packet = Clock::now();
+                }
             }
-            // Ring empty: wait for the title's next write pointer (Video::NotifyRingWritten, from
-            // the hook on its kick-off function), at most 1 ms (any other writer). A plain 1 ms
-            // sleep here held the level at ~88 fps: each wait cost 1.3 ms of Windows timer
-            // granularity while the title waited on this thread (Phase 4 milestone 9).
+            // Ring empty: watch the title's write pointer. The BK titles store CP_RB_WPTR with a
+            // plain stw (no kick-off hook calls Video::NotifyRingWritten), so a timed wait alone
+            // noticed new packets only when its 1 ms ran out, and the title spun in its GPU fence
+            // wait meanwhile: Big Bumpin' held ~33 fps with its limiter off (Phase 4 round 41;
+            // polling the pointer gave 84-110 fps). Poll it, yielding, for up to 2 ms after the
+            // last packets, then fall back to the 1 ms timed wait (NotifyRingWritten still wakes
+            // it) so an idle title costs no core.
             const auto idle0 = Clock::now();
+            bool written = false;
+            auto ring_moved = [&] { return ring != 0 && (GuestMemory::Read32(kRegCpRbWptr) & ring_mask) != rptr; };
+            if (ring != 0 && idle0 - last_packet < std::chrono::milliseconds(2))
+                while (Clock::now() - idle0 < std::chrono::microseconds(1000) && g_gpu_running.load())
+                {
+                    if (ring_moved())
+                    {
+                        written = true;
+                        break;
+                    }
+                    std::this_thread::yield();
+                }
+            if (!written)
             {
                 std::unique_lock lock(g_ring_mutex);
                 const uint64_t seen = g_ring_writes;
-                g_ring_cv.wait_for(lock, std::chrono::milliseconds(1), [&] { return g_ring_writes != seen || !g_gpu_running.load(); });
+                g_ring_cv.wait_for(lock, std::chrono::milliseconds(1), [&] {
+                    return g_ring_writes != seen || !g_gpu_running.load() || ring_moved();
+                });
             }
             idle_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - idle0).count());
             idle_sleeps++;
