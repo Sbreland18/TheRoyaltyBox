@@ -46,9 +46,11 @@ namespace Port
         // cap the frame rate at background_fps (0 = no cap).
         bool pause_on_focus_loss = true;
         float background_fps = 30.0f;
-        // Effect toggles (patches/post_fx.cpp), applied at the next start: head bob, the camera
-        // kick when the player is hurt, motion blur, bloom (the HDR glow), depth of field, and
-        // the black bars of scripted scenes. On = the game's own behaviour.
+        // Effect toggles of the earlier port: head bob, the camera kick when the player is hurt,
+        // motion blur, bloom (the glow), depth of field, and the black bars of scripted scenes.
+        // On = the game's own behaviour. Read by patches/<game>/effects.cpp where the game has
+        // the effect (Big Bumpin': bloom, depth of field; Pocketbike Racer: bloom); the PC
+        // Settings page greys the others (pc_settings.cpp Unavailable).
         bool head_bob = true, camera_shake = true, motion_blur = true, bloom = true, depth_of_field = true, letterbox = true;
         // Photo Mode (runtime/kernel/photo_mode.h): F9, or a gamepad's Back + right stick click,
         // freezes the world for a free camera. Off: the keys do nothing.
@@ -216,8 +218,9 @@ namespace Port
         // towards ones they tell apart. graphics.ini ColorFilter; takes effect at once.
         enum class ColorFilter : unsigned char { Off, Protanopia, Deuteranopia, Tritanopia };
         ColorFilter color_filter = ColorFilter::Off;
-        // Subtitle text size: the Scaleform HUD's subtitle clip scaled to 125% or 150%
-        // (patches/subtitle_size.cpp). graphics.ini SubtitleSize; shows from the next subtitle.
+        // Subtitle text size of the earlier port (125% or 150%), graphics.ini SubtitleSize. None
+        // of these three games shows subtitles (no subtitle text in their data), so nothing
+        // reads it; the PC Settings page greys its row.
         enum class SubtitleSize : unsigned char { Normal, Large, ExtraLarge };
         SubtitleSize subtitle_size = SubtitleSize::Normal;
         // Settings preset (Phase 6 milestone 6), graphics.ini Preset. Choosing one (PC Settings >

@@ -386,7 +386,17 @@ namespace
             return "Needs Path tracing and Neural Radiance Cache on.";
         if (k == "HideLiveMenuEntries" && !On("SystemLinkOffline"))
             return "Needs System Link without a network on (with it off the original menu stays).";
-        // Effects of the earlier port that no hook reads in these games yet: shown, not offered.
+        // Effects of the earlier port that this game's patches read (patches/<game>/effects.cpp),
+        // ones the game does not have, and the rest: shown, not offered.
+        const std::string game = BK_GAME_ID;
+        if ((game == "bigbumpin" && (k == "Bloom" || k == "DepthOfField")) || (game == "pocketbikeracer" && k == "Bloom"))
+            return "";
+        if (game == "sneakking" && (k == "Bloom" || k == "DepthOfField"))
+            return "Sneak King does not use this effect: its glow and blur passes never run.";
+        if (game == "pocketbikeracer" && k == "DepthOfField")
+            return "Pocketbike Racer has no depth-of-field effect.";
+        if (k == "SubtitleSize")
+            return "This game shows no subtitles.";
         for (const char* unhooked : {"HeadBob", "CameraShake", "MotionBlur", "Bloom", "DepthOfField", "Letterbox", "SubtitleSize"})
             if (k == unhooked)
                 return "Not hooked in this game yet: the setting has no effect.";
