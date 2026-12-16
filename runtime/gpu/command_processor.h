@@ -421,18 +421,23 @@ private:
     bool JitterDraw(uint32_t prim) const;
     bool SceneDraw() const; // JitterDraw without the primitive test
     bool SceneCameraDraw() const; // SceneDraw whether or not jitter or an upscaler is on
+    bool SceneTileScissor() const; // the window scissor is a predicated tile's (full height or width)
     uint32_t SurfaceRow() const;
     void NoteSceneSurface(uint32_t prim, const Rhi::PipelineDesc& desc);
     std::set<uint32_t> m_scene_rows; // row widths of the scene's surfaces (NoteSceneSurface)
-    void NoteSceneColourResolve(uint32_t base, int32_t left, int32_t right, uint32_t copy_control);
+    void NoteSceneColourResolve(uint32_t base, int32_t left, int32_t top, int32_t right, int32_t bottom);
     bool m_jitter_on = false;          // --jitter (also on while an upscaler is)
     uint32_t m_jitter_index = 0;
     float m_jitter[2] = {};
     bool m_jittered = false;           // a draw was jittered this frame
     bool m_logged_jitter = false;
     uint32_t m_scene_colour_base = 0;  // the frame's first full-size colour resolve destination
-    int32_t m_scene_colour_right = 0;  // resolved from x = 0 up to here
-    bool m_scene_resolved = false;     // the scene colour is resolved across the whole width
+    uint64_t m_scene_colour_area = 0;  // pixels of it resolved so far this frame
+    bool m_scene_resolved = false;     // the scene colour is resolved over the whole screen
+    bool m_title_depth_resolved = false; // the title resolved its scene depth this frame
+    uint32_t m_scene_draws_in_tile = 0;  // scene-camera draws since the tile's depth was copied
+    bool m_tile_overlay = false;         // the tile's scene is done; its 2D overlay is being drawn
+    bool m_overlay_in_tiles = false;     // seen once: the title draws its HUD inside its tiles
     // Vertical predicated tiling (the BK titles): a band's last resolve clears its eDRAM (copy
     // control colour clear), and the next band, drawn with the window offset moved up by the
     // band's height, starts in that cleared eDRAM. The logical target keeps each band at its own
@@ -490,6 +495,11 @@ private:
     uint32_t m_partial_scene_draws = 0; // scaled draws without a full-height scissor (the first are logged)
     uint32_t m_jitter_phases = 8;      // Halton phases: 8 x (display / render size)^2
     std::unique_ptr<Rhi::Upscaler> m_upscaler;
+    // The upscaler UpdateUpscaler replaced, kept for a few frames: the frame being recorded may
+    // still dispatch it (its SDK resources must outlive that frame's commands on the GPU; FSR
+    // freed at the swap removed the device).
+    std::unique_ptr<Rhi::Upscaler> m_retired_upscaler;
+    uint32_t m_retired_frames = 0;
     int m_upscaler_setting = -1;       // Port::Config::Upscaler and UpscalerMode the upscaler was made for
     uint32_t m_upscaler_size[2] = {};  // and its size
     std::unique_ptr<Rhi::Texture> m_upscaled;

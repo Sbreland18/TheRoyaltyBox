@@ -1284,6 +1284,28 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     if (m_scene_resolved && desc.write_mask != 0 && !reads_resolved && Port::Photo::HideHud())
         return; // VERIFIED_NOOP: Photo Mode hides the HUD; these draws are only the HUD.
     CarryBandClear();
+    // The scene depth for the scene buffers, from a title that resolves none (Resolve):
+    // Pocketbike Racer clears depth with a rectangle (depth function always, written) after
+    // each band's 3D scene and before its 2D overlay (the HUD, drawn into the band before its
+    // resolve, depth-tested and written too). So the band's depth is copied there, before the
+    // clear, once the band has drawn with the scene camera; what follows in the band is the
+    // overlay (m_tile_overlay: no scene draws, not jittered) until the band's resolve.
+    if (!m_title_depth_resolved && !m_scene_resolved && !m_tile_overlay && m_depth != nullptr)
+    {
+        if (prim == 0x08 && desc.depth_write && desc.depth_func == Rhi::CompareFunc::Always)
+        {
+            if (m_scene_draws_in_tile > 0)
+            {
+                m_scene.CaptureDepth(*m_depth, scissor, scaled ? m_render_size[0] : RenderWidth(), scaled ? m_render_size[1] : RenderHeight(),
+                                     m_object_motion ? m_object_motion_rt.get() : nullptr);
+                m_tile_overlay = true;
+                m_overlay_in_tiles = true; // UpdateUpscaler: no render-size modes for this title
+            }
+            m_scene_draws_in_tile = 0;
+        }
+        else if (prim != 0x08 && desc.depth_test && SceneCameraDraw())
+            ++m_scene_draws_in_tile;
+    }
     if (motion)
     {
         m_device->SetRenderTargets(*m_rt, *m_object_motion_rt, m_depth.get());
@@ -1956,6 +1978,17 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
     char name[96];
     snprintf(name, sizeof(name), "Resolve (%d,%d)-(%d,%d) to 0x%08X", lx0, ly0, lx1, ly1, base);
     Rhi::ScopedMarker marker(*m_device, name);
+    // A title that resolves no depth still gives the scene buffers its scene depth: the depth
+    // target is copied for the tile at the resolve of its scene colour, before the resolve's
+    // clear, unless the tile's depth was already taken at a depth clear (RenderDraw).
+    if (!depth && pitch == RenderWidth() && height == RenderHeight() && (m_scene_colour_base == 0 || base == m_scene_colour_base))
+    {
+        if (!m_title_depth_resolved && !m_scene_resolved && !m_tile_overlay && m_scene_draws_in_tile > 0 && m_depth != nullptr)
+            m_scene.CaptureDepth(*m_depth, read_rect, scaled ? m_render_size[0] : RenderWidth(), scaled ? m_render_size[1] : RenderHeight(),
+                                 m_object_motion ? m_object_motion_rt.get() : nullptr);
+        m_scene_draws_in_tile = 0;
+        m_tile_overlay = false;
+    }
     if (depth)
     {
         if (rt.depth == nullptr || rt.depth->Width() != pitch || rt.depth->Height() != height)
@@ -1983,8 +2016,11 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
         // The scene's depth (full-size resolves; the shadow map and other small targets are not)
         // for the scene buffers export at the swap, at the scene's render resolution.
         if (pitch == RenderWidth() && height == RenderHeight())
+        {
             m_scene.CaptureDepth(*m_depth, read_rect, scaled ? m_render_size[0] : RenderWidth(), scaled ? m_render_size[1] : RenderHeight(),
                                  m_object_motion ? m_object_motion_rt.get() : nullptr);
+            m_title_depth_resolved = true;
+        }
     }
     else if (scaled)
     {
@@ -2005,7 +2041,7 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
             m_device->CopyTexture(*rt.low, uint32_t(read_rect.left), uint32_t(read_rect.top), *m_rt, uint32_t(read_rect.left), uint32_t(read_rect.top),
                                   uint32_t(read_rect.right - read_rect.left), uint32_t(read_rect.bottom - read_rect.top));
             const bool was_resolved = m_scene_resolved;
-            NoteSceneColourResolve(base, lx0, lx1, copy_control);
+            NoteSceneColourResolve(base, lx0, ly0, lx1, ly1);
             // Other resolves (and the scene texture's own, before its tiles are complete: the
             // tiles' post-processing samples it) are stretched at once.
             if (base != m_scene_colour_base || !m_scene_resolved)
@@ -2026,7 +2062,7 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
         if (pitch == RenderWidth() && height == RenderHeight())
         {
             const bool was_resolved = m_scene_resolved;
-            NoteSceneColourResolve(base, lx0, lx1, copy_control);
+            NoteSceneColourResolve(base, lx0, ly0, lx1, ly1);
             if (!was_resolved && m_scene_resolved && m_upscaler != nullptr && base == m_scene_colour_base)
                 UpscaleScene(*rt.texture, *rt.texture);
             if (!was_resolved && m_scene_resolved && base == m_scene_colour_base)
@@ -2075,27 +2111,28 @@ void CommandProcessor::CarryBandClear()
         m_device->ClearTexture(*m_rt, m_band_clear.rgba, &next);
 }
 
-// Where the 3D scene ends (Condemned 2, Rock Bottom, --trace-draws): the frame is drawn in
-// predicated tiles (16:9: x 0-640 and 608-1280; 21:9: three, 544 apart). Each tile draws its
-// scene, resolves it (copy control 00100040, no clear) and runs its own post-processing on it
-// (glow, motion blur: pixel shaders 55D3.., 588A..); the tile ends with the motion-blur
-// composite resolved back over the scene texture with colour and depth cleared (copy control
-// 00100340, the tile's last resolve). The bloom chain, the final composite and the HUD follow, over the whole screen.
-// So the scene (with its post-processing) is complete once those clearing resolves of one
-// full-size texture cover the width from x = 0; the upscaler takes it there, and the passes
-// before run at the render resolution.
-void CommandProcessor::NoteSceneColourResolve(uint32_t base, int32_t left, int32_t right, uint32_t copy_control)
+// Where the 3D scene ends (--trace-draws). The BK titles draw the frame in predicated tiles and
+// resolve each tile's scene into one full-size texture before any post-processing:
+//   Big Bumpin' (16:9): four 640x480 / 640x240 quadrants, colour copy control 00100000 (no
+//     clear), each followed by its depth resolve (00000004); the bloom chain and the composite
+//     (resolved over the same texture again) follow.
+//   Pocketbike Racer (21:9): three full-width bands, (0,0)-(1696,256), (0,256)-(1696,512),
+//     (0,512)-(1696,720), copy control 00100360 (colour and depth cleared), no depth resolve;
+//     then the half-size bloom passes (848x360) and the composite into another texture.
+// So the scene is complete once resolves into the frame's first full-size colour target have
+// covered the whole screen, whatever the tiles' shape: the upscaler takes it there, and the
+// passes before run at the render resolution. (Condemned 2, which this renderer came from,
+// resolved each tile twice, its post-processing in between; that title is not in this repo.)
+void CommandProcessor::NoteSceneColourResolve(uint32_t base, int32_t left, int32_t top, int32_t right, int32_t bottom)
 {
-    if (m_scene_resolved)
-        return;
-    if ((copy_control & 0x100) == 0) // RB_COPY_CONTROL color_clear_enable: not a tile's last resolve
+    if (m_scene_resolved || right <= left || bottom <= top)
         return;
     if (m_scene_colour_base == 0)
         m_scene_colour_base = base;
-    if (base != m_scene_colour_base || left > m_scene_colour_right)
+    if (base != m_scene_colour_base)
         return;
-    m_scene_colour_right = std::max(m_scene_colour_right, right);
-    m_scene_resolved = m_scene_colour_right >= int32_t(RenderWidth());
+    m_scene_colour_area += uint64_t(right - left) * uint64_t(bottom - top);
+    m_scene_resolved = m_scene_colour_area >= uint64_t(RenderWidth()) * RenderHeight();
 }
 
 bool CommandProcessor::JitterDraw(uint32_t prim) const
@@ -2128,18 +2165,26 @@ void CommandProcessor::NoteSceneSurface(uint32_t prim, const Rhi::PipelineDesc& 
 {
     if (prim == 0x08 || !desc.depth_test)
         return;
-    const uint32_t top = (R(Reg::PA_SC_WINDOW_SCISSOR_TL) >> 16) & 0x3FFF, bottom = (R(Reg::PA_SC_WINDOW_SCISSOR_BR) >> 16) & 0x3FFF;
-    if (top != 0 || bottom < RenderHeight())
+    if (!SceneTileScissor())
         return;
     if (m_scene_rows.insert(SurfaceRow()).second)
         LOG_GPU(INFO, "Scene surface: rows %u pixels wide (surface %08X)", SurfaceRow(), R(Reg::RB_SURFACE_INFO));
 }
 
+// A predicated tile's window scissor (PA_SC_WINDOW_SCISSOR_TL/BR, logical coordinates as in
+// RenderDraw): the whole height (tiles side by side, Condemned 2) or the whole width (bands one
+// above the other: Pocketbike Racer at 21:9, (0,0)-(1696,256), (0,256)-(1696,512),
+// (0,512)-(1696,720)). The shadow map and other small targets are neither.
+bool CommandProcessor::SceneTileScissor() const
+{
+    const uint32_t tl = R(Reg::PA_SC_WINDOW_SCISSOR_TL), br = R(Reg::PA_SC_WINDOW_SCISSOR_BR);
+    const uint32_t left = tl & 0x3FFF, top = (tl >> 16) & 0x3FFF, right = br & 0x3FFF, bottom = (br >> 16) & 0x3FFF;
+    return (top == 0 && bottom >= RenderHeight()) || (left == 0 && right >= RenderWidth());
+}
+
 bool CommandProcessor::SceneCameraDraw() const
 {
-    // PA_SC_WINDOW_SCISSOR_TL/BR y (bits 16-29), logical coordinates as in RenderDraw.
-    const uint32_t top = (R(Reg::PA_SC_WINDOW_SCISSOR_TL) >> 16) & 0x3FFF, bottom = (R(Reg::PA_SC_WINDOW_SCISSOR_BR) >> 16) & 0x3FFF;
-    if (m_scene_resolved || top != 0 || bottom < RenderHeight())
+    if (m_scene_resolved || m_tile_overlay || !SceneTileScissor())
         return false;
     // Only on the scene's own surface (or a view of it): see NoteSceneSurface.
     if (m_scene_rows.count(SurfaceRow()) == 0)
@@ -2548,13 +2593,21 @@ void CommandProcessor::UpdateUpscaler()
     // DLSS Ray Reconstruction denoises the ray-traced GI (ReSTIR's) in place of NRD.
     const bool rr = setting == Port::Config::Upscaler::Dlss && Port::Config::Get().rt_ray_reconstruction && m_rt_gi &&
                     m_observer != nullptr && (Port::Config::Get().rt_restir || Port::Config::Get().rt_path_tracing);
-    const int key = int(setting) | int(mode) << 4 | int(rr) << 8;
+    // (The HUD-in-tiles fallback below changes only a mode below native.)
+    const bool overlay_fallback = m_overlay_in_tiles && mode != Port::Config::UpscalerMode{};
+    const int key = int(setting) | int(mode) << 4 | int(rr) << 8 | int(overlay_fallback) << 9;
     const uint32_t w = RenderWidth(), h = RenderHeight();
+    if (m_retired_frames > 0 && --m_retired_frames == 0)
+        m_retired_upscaler.reset();
     if (key == m_upscaler_setting && w == m_upscaler_size[0] && h == m_upscaler_size[1])
         return;
     m_upscaler_setting = key;
     m_upscaler_size[0] = w, m_upscaler_size[1] = h;
-    m_upscaler.reset();
+    if (m_upscaler != nullptr)
+    {
+        m_retired_upscaler = std::move(m_upscaler);
+        m_retired_frames = 4;
+    }
     m_upscaler_reset = true;
     m_scaled = false;
     m_render_size[0] = w, m_render_size[1] = h;
@@ -2573,7 +2626,17 @@ void CommandProcessor::UpdateUpscaler()
                                                       Rhi::UpscalerQuality::Balanced, Rhi::UpscalerQuality::Performance,
                                                       Rhi::UpscalerQuality::UltraPerformance};
     static constexpr const char* kModeNames[] = {"native", "Quality", "Balanced", "Performance", "Ultra Performance"};
-    const size_t m = std::min(size_t(mode), std::size(kModes) - 1);
+    size_t m = std::min(size_t(mode), std::size(kModes) - 1);
+    // A title that draws its HUD into each tile before the tile's scene is resolved (Pocketbike
+    // Racer: m_tile_overlay) would have the HUD drawn at the render size and upscaled with the
+    // scene, cut at the tiles' edges. Its scene stays at the display size: anti-aliasing only.
+    if (m_overlay_in_tiles && m != 0)
+    {
+        LOG_GPU(WARN, "Upscaler: %s mode asked, but this game draws its HUD into the scene before the scene is complete, so the scene "
+                      "stays at %ux%u (native anti-aliasing) to keep the HUD sharp",
+                kModeNames[m], w, h);
+        m = 0;
+    }
     desc.quality = kModes[m];
     const float ratio = Rhi::UpscaleRatio(desc.quality);
     desc.display_width = w;

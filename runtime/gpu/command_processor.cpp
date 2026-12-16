@@ -575,8 +575,11 @@ void CommandProcessor::EndFrame(uint64_t swap_index)
         m_jitter[1] = halton(m_jitter_index, 3) - 0.5f;
         m_jittered = false;
         m_scene_colour_base = 0;
-        m_scene_colour_right = 0;
+        m_scene_colour_area = 0;
         m_scene_resolved = false;
+        m_title_depth_resolved = false;
+        m_scene_draws_in_tile = 0;
+        m_tile_overlay = false;
         m_band_clear.pending = false; // not carried into the next frame
         m_scene_camera = -1;
         m_scaled_drawn = false;
