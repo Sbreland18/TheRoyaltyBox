@@ -323,6 +323,22 @@ namespace
             if (const uint32_t result = XmpMessage(message, buffer, length, handled); handled)
                 return result;
         }
+        else if (app == 0xFC)
+        {
+            // XLiveBase (Xenia apps/xlivebase_app.cc). 0x58004 XLiveBaseGetLogonId and 0x58006
+            // XLiveBaseGetNatType each store 1 in a 4-byte buffer (NAT type 1 = XONLINE_NAT_OPEN)
+            // and succeed. Both CharacterTools send 0x58006 at start-up (lr 0x822819FC).
+            switch (message)
+            {
+            case 0x00058004:
+            case 0x00058006:
+                if (buffer != 0)
+                    GuestMemory::Write32(buffer, 1);
+                LOG_KERNEL(INFO, "XLiveBase message %08X (%s): wrote 1", message,
+                           message == 0x00058004 ? "GetLogonId" : "GetNatType, open");
+                return X_STATUS_SUCCESS;
+            }
+        }
         handled = false;
         return IsKnownApp(app) ? X_E_FAIL : Xam::X_E_INVALIDARG; // Xenia: unknown message / app
     }
@@ -508,6 +524,22 @@ PPC_FUNC(__imp__XamNotifyCreateListener)
     LOG_KERNEL(INFO, "XamNotifyCreateListener(mask %016llX, version %u) -> %08X, %zu queued (lr=%08X)",
                static_cast<unsigned long long>(mask), max_version, handle, l.queue.size(), uint32_t(ctx.lr));
     ctx.r3.u64 = handle;
+}
+
+// u32 XamShowSigninUI(users_needed, flags) -> X_ERROR_SUCCESS, as Xenia (xam_user.cc): no UI;
+// XN_SYS_SIGNINCHANGED (0x0A) 1 and XN_SYS_UI (0x09) 0 are broadcast, since titles wait for the
+// UI to close. The profile stays as it is (signed in locally, not to Xbox LIVE). Pocketbike
+// Racer calls it (lr 0x820E2CB0, flags 0 from XBOX LIVE, 2 from LEADERBOARDS); with the stub's
+// failure it called again every frame and the menu did not move on.
+PPC_FUNC(__imp__XamShowSigninUI)
+{
+    (void)base;
+    IMPORT_ENTER(XamShowSigninUI);
+    LOG_KERNEL(INFO, "XamShowSigninUI(users %u, flags %08X): no UI; sign-in and UI-closed notifications sent (lr=%08X)",
+               ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr));
+    BroadcastNotification(0x0A, 1);
+    BroadcastNotification(0x09, 0);
+    ctx.r3.u64 = 0;
 }
 
 // BOOL XNotifyGetNext(handle, match_id, u32* id, u32* param), as Xenia: *param = 0 and
