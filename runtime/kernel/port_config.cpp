@@ -117,6 +117,10 @@ AchievementsInPauseMenu = on
 # System Link match can be hosted alone; nothing is sent outside the PC. off: no network
 # (System Link reports "No network connection found."). Xbox LIVE is never available.
 SystemLinkOffline = on
+# Big Bumpin' and Pocketbike Racer: hide the main menu's Xbox LIVE and Leaderboard rows, which
+# lead only to sign-in prompts; the rows below them move up. Applies only while SystemLinkOffline
+# is on (off restores the original menu). off: the main menu as on the Xbox 360. Next start.
+HideLiveMenuEntries = on
 
 # The game's language: english, french, italian or spanish (the text, menus and subtitles of
 # the disc's string tables). Applies at the next start.
@@ -439,6 +443,8 @@ Preset = custom
                     ok = ParseBool(value, c.achievements_in_pause_menu);
                 else if (Is(name, "SystemLinkOffline"))
                     ok = ParseBool(value, c.system_link_offline);
+                else if (Is(name, "HideLiveMenuEntries"))
+                    ok = ParseBool(value, c.hide_live_menu_entries);
                 else if (Is(name, "AchievementPosition"))
                 {
                     using P = Config::PopupPosition;

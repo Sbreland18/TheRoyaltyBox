@@ -281,4 +281,36 @@ namespace Vfs
             LOG_KERNEL(WARN, "VFS: device not mapped: \"%s\" (first path: %s)", device.c_str(), guest_path.c_str());
         return false;
     }
+
+    namespace
+    {
+        // Function-local, so filters registered by static initializers in other files find it built.
+        std::vector<ReadFilter>& ReadFilters()
+        {
+            static std::vector<ReadFilter> filters;
+            return filters;
+        }
+        std::mutex& ReadFilterMutex()
+        {
+            static std::mutex mutex;
+            return mutex;
+        }
+    }
+
+    void AddReadFilter(ReadFilter filter)
+    {
+        std::lock_guard lock(ReadFilterMutex());
+        ReadFilters().push_back(filter);
+    }
+
+    void ApplyReadFilters(const std::string& guest_path, uint64_t offset, uint8_t* data, uint32_t size)
+    {
+        std::vector<ReadFilter> filters;
+        {
+            std::lock_guard lock(ReadFilterMutex());
+            filters = ReadFilters();
+        }
+        for (ReadFilter filter : filters)
+            filter(guest_path, offset, data, size);
+    }
 }

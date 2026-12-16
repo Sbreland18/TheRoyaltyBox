@@ -73,6 +73,11 @@ namespace Port
         // it sends is delivered inside this process (no host socket is opened, so nothing
         // leaves the PC). graphics.ini SystemLinkOffline; on by default (the owner's choice).
         bool system_link_offline = true;
+        // Hide the main menu's Xbox LIVE and Leaderboard rows (Phase 3; patches/bigbumpin and
+        // patches/pocketbikeracer live_menu_rows.cpp). graphics.ini HideLiveMenuEntries, on by
+        // default; it applies only while system_link_offline is on, so turning that off
+        // restores the original menu (CLAUDE.md "Clean Multiplayer Menu").
+        bool hide_live_menu_entries = true;
         // The console language the title is told (graphics.ini Language; XGetLanguage and
         // ExGetXConfigSetting USER 9 LANGUAGE): Xenia's XLanguage values, 1 English (the
         // default), 4 French, 5 Spanish, 6 Italian, the four string tables Condemned 2's disc
