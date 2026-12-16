@@ -60,8 +60,15 @@ through the XMA register hooks (`patches/<id>_chartool/xma_apu.cpp`); the audio 
 The game passes 12 bytes of launch data ("default.xex"); backing out, the tool sets 6 bytes
 ("CCTb" 00 00) and relaunches default.xex, whose launch parser (Big Bumpin' sub_8253F9B0)
 applies a character only when byte 4 is 1, so the game returns to its title screen. Saving a
-character writes `Characters.bin`, but its thumbnail is empty (GPU resolves are not copied back
-to guest memory), and the tool's libjpeg (error_exit null) then crashes reading the save back.
+character writes `Characters.bin` with a 256x256 PNG thumbnail cut from a 512x256 resolve
+(0x19338000).
+
+Round 30: both configs name setjmp (0x822862D0) and longjmp (0x82285F80). Without them the
+guest longjmp in libjpeg's error_exit (0x8211EF18) returned instead of jumping, and the tool
+crashed (ctr=0, lr=0x821378B0) when D3DX probed the saved PNG with its JPEG decoder; now it
+shows "Character Saved!" and reads the save back. The thumbnail is still black: the title
+reads the resolve as soon as its fence passes, while the writeback of the resolve arrives at
+the next swap (a synchronous read at the resolve, tried as a test, gave the right picture).
 
 ## Build
 

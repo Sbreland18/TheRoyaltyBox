@@ -21,6 +21,13 @@ restvmx_14_address   = 0x82287508
 savevmx_64_address   = 0x82287304
 restvmx_64_address   = 0x8228759C
 
+# setjmp / longjmp (round 30): setjmp 0x822862D0 stores f14-f31, r13-r31, r1 at +144, cr at +304,
+# lr at +308 and 0 at +312 (pdata_scan.py candidate 0x822862EC); longjmp 0x82285F80 reads that buffer
+# (+312, +308) and is called by libjpeg's error_exit 0x8211EF18 with the buffer after the error manager.
+# Without them a JPEG decode error returned through error_exit and the tool crashed (ctr=0, lr=821378B0).
+setjmp_address       = 0x822862D0
+longjmp_address      = 0x82285F80
+
 # tools/pdata_scan.py on this image: the C++ EH handler pointer 0x823BBC84 sits in the 2 words before
 # 35 of its 38 exception-flagged .pdata starts and occurs nowhere else in .text; zero words are
 # padding. The function scan skips both.
