@@ -509,6 +509,24 @@ void CommandProcessor::SetSwapFrontBuffer(uint32_t physical)
                 physical & 0x1FFFFFFF);
 }
 
+// Cached guest buffers unused for kGuestBufferIdleFrames are dropped, every kGuestBufferEvictEvery
+// frames. They are keyed by the guest range a draw reads (address and size or index count), and
+// geometry the titles rebuild every frame (Pocketbike Racer's and Big Bumpin' vertex rings) lands
+// at a new range each time: without this the cache grew by about 30,000 entries a minute in a
+// Pocketbike Racer race (131,000 entries and 364 MB of buffers after five minutes) and was never
+// trimmed. A dropped range used again is uploaded again; the device keeps a destroyed buffer
+// until the GPU has finished the frames that use it.
+void CommandProcessor::EvictGuestBuffers()
+{
+    if (m_frames % kGuestBufferEvictEvery != 0 || m_frames < kGuestBufferIdleFrames)
+        return;
+    const uint64_t oldest = m_frames - kGuestBufferIdleFrames;
+    const size_t dropped = std::erase_if(m_guest_buffers, [oldest](const auto& kv) { return kv.second.used_frame < oldest; });
+    if (dropped != 0)
+        LOG_GPU(TRACE, "Guest buffers: %zu unused for %llu frames dropped, %zu kept", dropped,
+                static_cast<unsigned long long>(kGuestBufferIdleFrames), m_guest_buffers.size());
+}
+
 void CommandProcessor::EndFrame(uint64_t swap_index)
 {
     FlushShadowLight();
@@ -591,6 +609,7 @@ void CommandProcessor::EndFrame(uint64_t swap_index)
         LOG_GPU(INFO, "Button prompts: %s (%d prompt textures uploaded again)",
                 ButtonGlyphs::Name(set == Port::PromptSet::PlayStation ? ButtonGlyphs::Set::PlayStation : ButtonGlyphs::Set::Xbox), again);
     }
+    EvictGuestBuffers();
     m_frames++;
     const bool changed = !(m_frame == m_last_logged);
     if ((m_frames <= 3 || changed) && m_summaries < 200)

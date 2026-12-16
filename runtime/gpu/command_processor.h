@@ -213,7 +213,12 @@ private:
         std::unique_ptr<Rhi::Buffer> buffer;
         std::vector<Chunk> chunks;
         uint32_t min_index = 0, max_index = 0; // index buffers
+        uint64_t used_frame = 0;               // m_frames of the last draw that used it
     };
+    // Unused cached guest buffers are dropped (EvictGuestBuffers): 300 frames idle (10 s at
+    // 30 fps), checked every 60 frames.
+    static constexpr uint64_t kGuestBufferIdleFrames = 300, kGuestBufferEvictEvery = 60;
+    void EvictGuestBuffers();
     struct Geometry
     {
         Rhi::PipelineDesc desc; // elements and topology

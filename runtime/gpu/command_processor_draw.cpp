@@ -473,7 +473,7 @@ bool CommandProcessor::GpuGeometry(uint32_t opcode, const uint32_t* data, uint32
             return false;
         }
         // One chunk, checked on every use (index buffers are keyed by the exact bytes a draw reads).
-        GuestBuffer& e = m_guest_buffers[{0, phys, index_count, (index32 ? 4u : 0u) | endian, 0}];
+        GuestBuffer& e = m_guest_buffers[{0, phys, index_count, (index32 ? 4u : 0u) | endian, 0}]; e.used_frame = m_frames;
         if (!e.chunks.empty())
             e.chunks[0].dynamic = true;
         if (!RefreshGuestChunks(e, bytes, 1, 0, 0, "guest index buffer", [&](uint32_t) { return ChunkSource{src, span, 0}; },
@@ -565,7 +565,7 @@ bool CommandProcessor::GpuGeometry(uint32_t opcode, const uint32_t* data, uint32
         const Rhi::Format direct = f.expAdjust == 0 ? VertexFormat(f) : Rhi::Format::Unknown;
         if (direct != Rhi::Format::Unknown)
         {
-            GuestBuffer& e = m_guest_buffers[{1, s->phys, s->size, s->endian, 0}];
+            GuestBuffer& e = m_guest_buffers[{1, s->phys, s->size, s->endian, 0}]; e.used_frame = m_frames;
             constexpr uint32_t kChunk = 4096;
             const uint32_t chunks = (s->size + kChunk - 1) / kChunk;
             auto chunk_source = [&](uint32_t c) {
@@ -595,7 +595,7 @@ bool CommandProcessor::GpuGeometry(uint32_t opcode, const uint32_t* data, uint32
         const uint32_t capacity = stride == 0 ? 1 : (s->size - offset - element_bytes) / stride + 1;
         const uint32_t chunks = (capacity + kChunkVertices - 1) / kChunkVertices;
         const uint32_t key = f.format | (f.isSigned ? 0x100 : 0) | (f.isInteger ? 0x200 : 0) | (uint32_t(f.expAdjust & 0x3F) << 10);
-        GuestBuffer& e = m_guest_buffers[{2, s->phys, s->size, s->endian | (key << 2), stride | (offset << 16)}];
+        GuestBuffer& e = m_guest_buffers[{2, s->phys, s->size, s->endian | (key << 2), stride | (offset << 16)}]; e.used_frame = m_frames;
         auto chunk_source = [&](uint32_t c) {
             const uint32_t v0 = c * kChunkVertices, v1 = std::min(v0 + kChunkVertices, capacity);
             const uint32_t at = v0 * stride + offset, end = (v1 - 1) * stride + offset + element_bytes;
