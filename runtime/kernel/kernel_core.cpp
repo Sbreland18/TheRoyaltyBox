@@ -862,6 +862,23 @@ namespace
 
     std::vector<std::string> g_launch_args; // argv as the runner was started
     std::string g_launch_xex;
+
+    // The first 32 bytes of launch data as hex, for the log.
+    std::string LaunchDataHex(const std::vector<uint8_t>& data)
+    {
+        static constexpr char kDigits[] = "0123456789ABCDEF";
+        std::string out;
+        for (size_t i = 0; i < data.size() && i < 32; i++)
+        {
+            if (i != 0)
+                out += ' ';
+            out += kDigits[data[i] >> 4];
+            out += kDigits[data[i] & 15];
+        }
+        if (data.size() > 32)
+            out += " ...";
+        return out;
+    }
 }
 
 void Kernel::SetLaunchArguments(int argc, char** argv)
@@ -898,7 +915,8 @@ bool Kernel::LoadLaunchDataFile(const char* path)
     std::lock_guard lock(g_launch_data_mutex);
     g_launch_data = std::move(data);
     g_launch_data_present = true;
-    LOG_KERNEL(INFO, "Launch data from the previous executable: %zu bytes", g_launch_data.size());
+    LOG_KERNEL(INFO, "Launch data from the previous executable: %zu bytes (%s)", g_launch_data.size(),
+               LaunchDataHex(g_launch_data).c_str());
     return true;
 }
 
@@ -914,6 +932,8 @@ PPC_FUNC(__imp__XamLoaderSetLaunchData)
     g_launch_data.resize(size);
     for (uint32_t i = 0; i < size; i++)
         g_launch_data[i] = GuestMemory::Base()[data + i];
+    LOG_KERNEL(INFO, "XamLoaderSetLaunchData: %u bytes (%s) (lr=%08X)", size, LaunchDataHex(g_launch_data).c_str(),
+               uint32_t(ctx.lr));
     ctx.r3.u64 = 0;
 }
 
@@ -931,6 +951,8 @@ PPC_FUNC(__imp__XamLoaderGetLaunchDataSize)
     }
     std::lock_guard lock(g_launch_data_mutex);
     GuestMemory::Write32(size_ptr, g_launch_data_present ? uint32_t(g_launch_data.size()) : 0);
+    LOG_KERNEL(INFO, "XamLoaderGetLaunchDataSize -> %s, %zu bytes (lr=%08X)", g_launch_data_present ? "found" : "not found",
+               g_launch_data_present ? g_launch_data.size() : size_t(0), uint32_t(ctx.lr));
     ctx.r3.u64 = g_launch_data_present ? 0 : kXErrorNotFound;
 }
 
@@ -951,6 +973,8 @@ PPC_FUNC(__imp__XamLoaderGetLaunchData)
     const uint32_t count = (std::min)(uint32_t(g_launch_data.size()), buffer_size); // () guards windows.h min
     for (uint32_t i = 0; i < count; i++)
         GuestMemory::Base()[buffer + i] = g_launch_data[i];
+    LOG_KERNEL(INFO, "XamLoaderGetLaunchData: %u of %zu bytes into %08X (lr=%08X)", count, g_launch_data.size(), buffer,
+               uint32_t(ctx.lr));
     ctx.r3.u64 = 0;
 }
 

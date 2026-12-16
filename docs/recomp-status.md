@@ -55,6 +55,14 @@ address in it was found in that image, none carried over from default.xex. Run o
 | `functions` sizes | 0x822F44F8 size 0x1B8, 0x82395F10 size 0x320 (their tables' cases had been split off) | 0x822F44D8 size 0x1B8, 0x82395EF0 size 0x320 |
 | Final | 12,532 fns, all counts 0 | 12,532 fns, all counts 0 |
 
+Running (round 29): both tools draw the Create Character screens and decode their menu music
+through the XMA register hooks (`patches/<id>_chartool/xma_apu.cpp`); the audio check passes.
+The game passes 12 bytes of launch data ("default.xex"); backing out, the tool sets 6 bytes
+("CCTb" 00 00) and relaunches default.xex, whose launch parser (Big Bumpin' sub_8253F9B0)
+applies a character only when byte 4 is 1, so the game returns to its title screen. Saving a
+character writes `Characters.bin`, but its thumbnail is empty (GPU resolves are not copied back
+to guest memory), and the tool's libjpeg (error_exit null) then crashes reading the save back.
+
 ## Build
 
 Full build (`build\main`, all three `BK_BUILD_*` ON): 0 warnings; all six executables link.
