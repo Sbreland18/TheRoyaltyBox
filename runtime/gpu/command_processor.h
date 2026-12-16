@@ -426,6 +426,23 @@ private:
     uint32_t m_scene_colour_base = 0;  // the frame's first full-size colour resolve destination
     int32_t m_scene_colour_right = 0;  // resolved from x = 0 up to here
     bool m_scene_resolved = false;     // the scene colour is resolved across the whole width
+    // Vertical predicated tiling (the BK titles): a band's last resolve clears its eDRAM (copy
+    // control colour clear), and the next band, drawn with the window offset moved up by the
+    // band's height, starts in that cleared eDRAM. The logical target keeps each band at its own
+    // rows, so the clear is carried to the next band's rows when its first draw comes
+    // (CarryBandClear). Without it the rows below the first band kept what was drawn there
+    // before: at 21:9 Big Bumpin's menus showed the movie's 1280x720 picture outside the
+    // centred 16:9 menu.
+    struct BandClear
+    {
+        bool pending = false;
+        uint32_t window = 0;   // PA_SC_WINDOW_OFFSET of the band that was resolved
+        Rhi::Rect rect;        // its rows, in the logical target's pixels as drawn
+        float scale_y = 1.0f;  // those pixels per logical row
+        float rgba[4] = {};
+    } m_band_clear;
+    void NoteBandClear(uint32_t copy_control, const Rhi::Rect& read_rect, float scale_y, int32_t full_width);
+    void CarryBandClear();
     mutable int m_scene_camera = -1; // this frame: -1 not known yet, 0 none, 1 has one
     mutable float m_scene_near = 0;  // its near plane (view_to_clip row 2 = (0, 0, 1, -near)), 0 if none
     uint64_t m_last_swap = 0;        // index of the last swap (the frame drawn now is the next)

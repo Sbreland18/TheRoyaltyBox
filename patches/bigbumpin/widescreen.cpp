@@ -30,7 +30,14 @@
 //      822E89B8  EC006824  fdivs f0,f0,f13
 //      822E89BC  D01F008C  stfs f0,140(r31)       (16/9) / (width / height)
 //    The hook stores 1 at +140 after it (square pixels: the quad is fitted at 16:9, centred).
-//    Measured: the movies still fill the width; what draws them is not this quad (open).
+//    Measured: the movies still fill the width; what draws them is not this quad. Traced
+//    (--trace-draws on a title-movie frame at 21:9): the movie is drawn into a 1280x720
+//    surface, and the frame's picture is then a 1280x720 texture (fetch constant 0, PS
+//    12094A31B644AAEF) drawn with the viewport over the whole 1696x720 target, once per tile.
+//    The menu backdrops are drawn the same way. So the renderer is told that size
+//    (Port::SetPillarboxedPicture): those draws come out 16:9, centred, with black sides.
+//    (The menus' side areas: the title clears each band's eDRAM at its resolve; the renderer
+//    carries that clear to the next band's rows, CarryBandClear in command_processor.h.)
 //
 // 3. The HUD and menus, sub_8242BCB0, read the engine object's screen size (the object at
 //    the pointer 0x826EB104) and scale their 640x480 layout by it:
@@ -62,6 +69,7 @@
 // picture stays 1280x720, pillarboxed by the presenter) and a LOG_PATCH warning is written.
 #include "../blitzware_common/engine_widescreen.h"
 #include "log.h"
+#include "port_config.h"
 
 #include <ppc_recomp_shared.h>
 
@@ -122,7 +130,9 @@ namespace
                                   c.address + 4 * i, got, c.words[i]);
                         return false;
                     }
-            LOG_PATCH(INFO, "Widescreen: back buffer %ux%u (engine size, tiling, 16:9 HUD, Hor+ view)", W::Width(), W::Height());
+            Port::SetPillarboxedPicture(1280, 720);
+            LOG_PATCH(INFO, "Widescreen: back buffer %ux%u (engine size, tiling, 16:9 HUD, Hor+ view, 16:9 movies)", W::Width(),
+                      W::Height());
             return true;
         }();
         return enabled;

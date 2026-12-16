@@ -24,7 +24,10 @@
 //      822CC7C4  EDAD6024  fdivs f13,f13,f12
 //      822CC7D8  EC006824  fdivs f0,f0,f13
 //      822CC7DC  D01F008C  stfs f0,140(r31)
-//    The hook stores 1 at +140 after it.
+//    The hook stores 1 at +140 after it. As in Big Bumpin' (item 2 there), the visible movie
+//    and the menu backdrop are a 1280x720 texture drawn with the viewport over the whole target
+//    (logged: fetch constant 0 1280x720, viewport scale 848 at 1696x720), so the renderer is
+//    told that size (Port::SetPillarboxedPicture): 16:9, centred, with black bars.
 //
 // 3. The HUD and menus: the functions that scale the 640x480 layout (1/640 at 0x82077AAC) by
 //    the engine object's screen size (+92, the object at the pointer 0x82649D0C), e.g.
@@ -64,6 +67,7 @@
 // pillarboxed) and a LOG_PATCH warning is written.
 #include "../blitzware_common/engine_widescreen.h"
 #include "log.h"
+#include "port_config.h"
 
 #include <ppc_recomp_shared.h>
 
@@ -153,7 +157,9 @@ namespace
                                   c.address + 4 * i, got, c.words[i]);
                         return false;
                     }
-            LOG_PATCH(INFO, "Widescreen: back buffer %ux%u (engine size, tiling, 16:9 HUD, Hor+ view)", W::Width(), W::Height());
+            Port::SetPillarboxedPicture(1280, 720);
+            LOG_PATCH(INFO, "Widescreen: back buffer %ux%u (engine size, tiling, 16:9 HUD, Hor+ view, 16:9 movies)", W::Width(),
+                      W::Height());
             return true;
         }();
         return enabled;

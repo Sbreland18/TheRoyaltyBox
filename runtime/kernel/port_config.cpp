@@ -28,6 +28,7 @@ namespace Port
         std::atomic<uint32_t> g_generation{0};              // ConfigGeneration
         std::atomic<int> g_borderless_request{-1};         // -1 none, else 0 / 1
         std::atomic<bool> g_menu_active{false};
+        std::atomic<uint32_t> g_pillarboxed_picture{0}; // SetPillarboxedPicture: width << 16 | height
         std::mutex g_hdr_mutex;
         HdrDisplay g_hdr_display;
         FrameGenSupport g_frame_gen_support; // under g_hdr_mutex
@@ -944,6 +945,18 @@ Preset = custom
     bool MenuActive()
     {
         return g_menu_active.load();
+    }
+
+    void SetPillarboxedPicture(unsigned width, unsigned height)
+    {
+        g_pillarboxed_picture = (std::min(width, 0xFFFFu) << 16) | std::min(height, 0xFFFFu);
+    }
+
+    void PillarboxedPicture(unsigned& width, unsigned& height)
+    {
+        const uint32_t v = g_pillarboxed_picture.load(std::memory_order_relaxed);
+        width = v >> 16;
+        height = v & 0xFFFF;
     }
 
     void SetHdrDisplay(const HdrDisplay& hdr)

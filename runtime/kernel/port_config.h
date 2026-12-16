@@ -339,6 +339,13 @@ namespace Port
     // LoadConfig and before the title starts; the headless runner keeps 1280.
     void ResolveRenderSize(int display_width, int display_height);
 
+    // A title whose 16:9 full-screen pictures (movies, menu backdrops) are drawn from a texture
+    // of this size stretched over a wider back buffer (patches/<title>/widescreen.cpp, set
+    // once its hash gate passes): the renderer draws them 16:9, centred, with black sides
+    // (command_processor_draw.cpp). 0 x 0 (the default): off.
+    void SetPillarboxedPicture(unsigned width, unsigned height);
+    void PillarboxedPicture(unsigned& width, unsigned& height);
+
     // Window focus, set by the windowed runner's event loop (focus lost, minimised) and read
     // by the frame limiter. True until told otherwise (headless runs, tests). Losing focus pauses
     // the game with PauseOnFocusLoss = on (Kernel::SetGamePaused), else caps it at

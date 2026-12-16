@@ -71,6 +71,36 @@ namespace
     // Sign-extended 15-bit field (PA_SC_WINDOW_OFFSET).
     int32_t Signed15(uint32_t v) { return int32_t(v << 17) >> 17; }
 
+    // Port::SetPillarboxedPicture: for a draw whose fetch constant 0 is a texture of the set
+    // size (dword 2: width - 1 in bits 0-12, height - 1 in bits 13-25) and whose viewport covers
+    // the whole width x height logical target, of another aspect, the factors that shrink it to
+    // the picture's aspect, centred: x below 1 on a wider target (pillarbox), y below 1 on a
+    // taller one (letterbox, 16:10). {1, 1} for any other draw.
+    struct PictureFit
+    {
+        float x = 1.0f, y = 1.0f;
+        bool Fitted() const { return x < 1.0f || y < 1.0f; }
+    };
+
+    PictureFit PillarboxedDraw(float width, float height, const float scale[2], const float offset[2])
+    {
+        unsigned w = 0, h = 0;
+        Port::PillarboxedPicture(w, h);
+        if (w == 0 || h == 0 || std::fabs(width * float(h) - height * float(w)) <= float(w))
+            return {};
+        if (std::fabs(2.0f * scale[0] - width) >= 1.0f || std::fabs(2.0f * offset[0] - width) >= 1.0f ||
+            std::fabs(-2.0f * scale[1] - height) >= 1.0f || std::fabs(2.0f * offset[1] - height) >= 1.0f)
+            return {};
+        const uint32_t texture = Reg::FETCH_CONSTANTS;
+        if ((R(texture) & 3) != 2) // fetch constant type 2 = texture
+            return {};
+        const uint32_t size = R(texture + 2);
+        if ((size & 0x1FFF) + 1 != w || ((size >> 13) & 0x1FFF) + 1 != h)
+            return {};
+        const float target = width / height, picture = float(w) / float(h);
+        return target > picture ? PictureFit{picture / target, 1.0f} : PictureFit{1.0f, target / picture};
+    }
+
     // GPU endian swap (xenos.h Endian: 0 none, 1 8in16, 2 8in32, 3 16in32) as the XOR that
     // takes a byte address within a 32-bit unit to the address of the byte that ends up there
     // in the little-endian value the GPU sees.
@@ -1125,7 +1155,7 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     // its top-left RW x RH pixels: the same clip space, a smaller viewport and scissor.
     const float RW = scaled ? float(m_render_size[0]) : W, RH = scaled ? float(m_render_size[1]) : H;
     shared[70] = ((vte >> 8) & 1) | (((vte >> 9) & 1) << 1) | (((vte >> 10) & 1) << 2); // c17.z
-    const float ndc_scale[4] = {2.0f * scale[0] * view_kx / W, -2.0f * scale[1] * view_ky / H, scale[2], 0.0f};
+    float ndc_scale[4] = {2.0f * scale[0] * view_kx / W, -2.0f * scale[1] * view_ky / H, scale[2], 0.0f};
     float ndc_offset[4] = {2.0f * (offset[0] + half) * view_kx / W - 1.0f, 1.0f - 2.0f * (offset[1] + half) * view_ky / H, offset[2],
                            0.0f};
     // Screen-space passes drawn with the scene (no depth test: Condemned 2's per-tile glow and
@@ -1139,6 +1169,17 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
         ndc_offset[1] -= 2.0f * m_jitter[1] / RH;
         m_jittered = true;
     }
+    // A 16:9 picture stretched over a wider target (Port::SetPillarboxedPicture: Big Bumpin's and
+    // Sneak King's movies and menu backdrops, a 1280x720 texture in fetch constant 0 drawn with
+    // the viewport over the whole logical target): drawn 16:9, centred (letterboxed on a taller
+    // target, 16:10). The bars stay as the title cleared them (its first band's clear, then the
+    // bands' clears, CarryBandClear). Draws into a smaller surface (the movie's own 1280x720
+    // one) keep their viewport.
+    const PictureFit fit = PillarboxedDraw(W, H, scale, offset);
+    ndc_scale[0] *= fit.x;
+    ndc_offset[0] *= fit.x;
+    ndc_scale[1] *= fit.y;
+    ndc_offset[1] *= fit.y;
     memcpy(&shared[72], ndc_scale, 16);  // c18
     memcpy(&shared[76], ndc_offset, 16); // c19
     // Ray-traced reflections (xenos_shader_common.h): scene draws whose pixel shader samples a
@@ -1208,6 +1249,7 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     // Photo Mode with the HUD hidden: the HUD's draws (as the element masks find them) are left out.
     if (m_scene_resolved && desc.write_mask != 0 && !reads_resolved && Port::Photo::HideHud())
         return; // VERIFIED_NOOP: Photo Mode hides the HUD; these draws are only the HUD.
+    CarryBandClear();
     if (motion)
     {
         m_device->SetRenderTargets(*m_rt, *m_object_motion_rt, m_depth.get());
@@ -1963,7 +2005,40 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
     if (m_show_draw == 0 && (m_show_resolve == 0 || base == m_show_resolve))
         m_front = rt.texture.get();
     m_frame.resolves++;
+    NoteBandClear(copy_control, read_rect, scaled ? float(m_render_size[1]) / float(RenderHeight()) : 1.0f,
+                  scaled ? int32_t(m_render_size[0]) : int32_t(RenderWidth()));
     ClearAfterResolve(copy_control, read_rect);
+}
+
+// A band's last resolve (m_band_clear): one across the whole width that clears colour.
+void CommandProcessor::NoteBandClear(uint32_t copy_control, const Rhi::Rect& read_rect, float scale_y, int32_t full_width)
+{
+    m_band_clear.pending = false;
+    if ((copy_control & 0x100) == 0 || read_rect.left > 0 || read_rect.right < full_width)
+        return;
+    const uint32_t v = Video::ReadRegister(Reg::RB_COLOR_CLEAR);
+    m_band_clear = {true, Video::ReadRegister(Reg::PA_SC_WINDOW_OFFSET), read_rect, scale_y,
+                    {float(v & 0xFF) / 255.0f, float((v >> 8) & 0xFF) / 255.0f, float((v >> 16) & 0xFF) / 255.0f, float(v >> 24) / 255.0f}};
+}
+
+// The next band's first draw: its window offset is the resolved band's moved up by that band's
+// height (same x), so its rows follow the band's; they start cleared, as its eDRAM does.
+void CommandProcessor::CarryBandClear()
+{
+    if (!m_band_clear.pending)
+        return;
+    const uint32_t window = Video::ReadRegister(Reg::PA_SC_WINDOW_OFFSET);
+    if (window == m_band_clear.window)
+        return; // still the resolved band
+    m_band_clear.pending = false;
+    const int32_t dy = Signed15(m_band_clear.window >> 16) - Signed15(window >> 16);
+    const Rhi::Rect& band = m_band_clear.rect;
+    const int32_t rows = int32_t(std::lround(float(dy) * m_band_clear.scale_y));
+    if (Signed15(window) != Signed15(m_band_clear.window) || dy <= 0 || rows != band.bottom - band.top)
+        return; // not the next band
+    const Rhi::Rect next{band.left, band.bottom, band.right, std::min(band.bottom + rows, int32_t(m_rt->Height()))};
+    if (next.bottom > next.top)
+        m_device->ClearTexture(*m_rt, m_band_clear.rgba, &next);
 }
 
 // Where the 3D scene ends (Condemned 2, Rock Bottom, --trace-draws): the frame is drawn in

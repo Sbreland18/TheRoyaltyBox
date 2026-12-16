@@ -577,6 +577,7 @@ void CommandProcessor::EndFrame(uint64_t swap_index)
         m_scene_colour_base = 0;
         m_scene_colour_right = 0;
         m_scene_resolved = false;
+        m_band_clear.pending = false; // not carried into the next frame
         m_scene_camera = -1;
         m_scaled_drawn = false;
         m_scaled_surface = 0;
