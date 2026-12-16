@@ -44,4 +44,14 @@ namespace Vfs
     // Translate a guest path to a host path. Returns false (and logs) for devices that are
     // not mapped; `host` is left empty then. `writable` reports whether the mount is writable.
     bool Resolve(const std::string& guest_path, std::filesystem::path& host, bool* writable = nullptr);
+
+    // Read filters: a patch that edits a disc file in memory (CLAUDE.md "apply UI edits in
+    // memory and gate them by hash", e.g. patches/bigbumpin/live_menu_rows.cpp) registers one,
+    // usually from a static initializer. NtReadFile calls every filter after each read that
+    // returned data, with the guest path as the title opened it, the file offset, the bytes read
+    // (in guest memory) and their count, before the read's event is set or its completion APC
+    // runs. A filter may change those bytes; it must check the path, offset and contents itself.
+    using ReadFilter = void (*)(const std::string& guest_path, uint64_t offset, uint8_t* data, uint32_t size);
+    void AddReadFilter(ReadFilter filter);
+    void ApplyReadFilters(const std::string& guest_path, uint64_t offset, uint8_t* data, uint32_t size);
 }

@@ -379,6 +379,7 @@ PPC_FUNC(__imp__NtReadFile)
         ctx.r3.u64 = X_STATUS_END_OF_FILE;
         return;
     }
+    Vfs::ApplyReadFilters(file->guest_path, offset, base + buffer, got); // in-memory patches (vfs.h)
     SetIoStatus(io_status, X_STATUS_SUCCESS, got);
     ctx.r3.u64 = file->synchronous ? X_STATUS_SUCCESS : X_STATUS_PENDING;
 }
