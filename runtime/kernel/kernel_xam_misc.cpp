@@ -11,6 +11,7 @@
 #include "log.h"
 #include "port_config.h"
 #include "xam_common.h"
+#include "xmp_music.h"
 #include "achievements.h"
 
 #include <ppc_context.h>
@@ -119,7 +120,7 @@ namespace
 
     // XMP 0xFA, the dashboard music player, after Xenia's XmpApp (apps/xmp_app.cc): its state
     // (idle 0, playing 1, paused 2), volume, playback controller and behaviour, and title
-    // playlists (handles only: songs are not played, as in Xenia). Every buffer is big-endian
+    // playlists, whose songs are played by xmp_music.h (Xenia plays none). Every buffer is big-endian
     // dwords whose first is the XMP client (2 for the title). Pocketbike Racer polls the state
     // (0x70009), stops (0x70004) and sets the volume (0x7000C) every frame while the music
     // player is idle; with every message failing it retried thousands of times per minute.
@@ -129,6 +130,7 @@ namespace
         float volume = 1.0f;
         uint32_t next_handle = 1, active_playlist = 0;
         std::unordered_map<uint32_t, std::vector<std::string>> playlists; // handle -> song paths
+        std::unordered_map<uint32_t, std::vector<uint32_t>> song_handles; // handle -> its songs' handles
     };
     std::mutex g_xmp_mutex;
     XmpState g_xmp;
@@ -170,8 +172,14 @@ namespace
                     result = 0x80070490; // X_E_NOTFOUND
                     break;
                 }
-                LOG_KERNEL(INFO, "XMP: play title playlist %08X (%zu songs; not played, as in Xenia)%s%s", handle, it->second.size(),
+                // The song to start with: one of the playlist's song handles (0: the first).
+                size_t first = 0;
+                const auto& handles = g_xmp.song_handles[handle];
+                if (const auto at = std::find(handles.begin(), handles.end(), arg(2)); at != handles.end())
+                    first = size_t(at - handles.begin());
+                LOG_KERNEL(INFO, "XMP: play title playlist %08X (%zu songs) from song %zu%s%s", handle, it->second.size(), first,
                            it->second.empty() ? "" : ", first ", it->second.empty() ? "" : it->second[0].c_str());
+                Kernel::XmpMusic::Play(it->second, first);
                 g_xmp.active_playlist = handle;
                 g_xmp.state = 1;
                 notify = 0x0A000001, notify_param = 1;
@@ -179,10 +187,11 @@ namespace
             }
             case 0x00070003: // XMPContinue
                 if (g_xmp.state == 2)
-                    g_xmp.state = 1;
+                    g_xmp.state = 1, Kernel::XmpMusic::SetPaused(false);
                 notify = 0x0A000001, notify_param = g_xmp.state;
                 break;
             case 0x00070004: // XMPStop(client, flags)
+                Kernel::XmpMusic::Stop();
                 g_xmp.active_playlist = 0;
                 if (g_xmp.state != 0)
                     notify = 0x0A000001, notify_param = 0;
@@ -190,7 +199,7 @@ namespace
                 break;
             case 0x00070005: // XMPPause
                 if (g_xmp.state == 1)
-                    g_xmp.state = 2;
+                    g_xmp.state = 2, Kernel::XmpMusic::SetPaused(true);
                 notify = 0x0A000001, notify_param = g_xmp.state;
                 break;
             case 0x00070006: // XMPNext
@@ -198,10 +207,15 @@ namespace
                 if (g_xmp.active_playlist == 0)
                     result = 0x80070490;
                 else
+                {
+                    Kernel::XmpMusic::Skip(message == 0x00070006 ? 1 : -1);
                     g_xmp.state = 1, notify = 0x0A000001, notify_param = 1;
+                }
                 break;
             case 0x00070008: // XMPSetPlaybackBehavior(client, mode, repeat, flags)
                 g_xmp.playback_mode = arg(1), g_xmp.repeat_mode = arg(2), g_xmp.flags = arg(3);
+                LOG_KERNEL(INFO, "XMP: playback mode %u, repeat mode %u, flags %08X (the playlist plays in order and repeats)",
+                           g_xmp.playback_mode, g_xmp.repeat_mode, g_xmp.flags);
                 notify = 0x0A000002;
                 break;
             case 0x00070009: // XMPGetStatus(client, u32* state)
@@ -218,6 +232,7 @@ namespace
             {
                 const uint32_t bits = arg(1);
                 memcpy(&g_xmp.volume, &bits, 4);
+                Kernel::XmpMusic::SetVolume(g_xmp.volume);
                 break;
             }
             case 0x0007000D: // XMPCreateTitlePlaylist(client, storage, storage size, songs, count, name, flags, u32* song handles, u32* playlist handle)
@@ -225,17 +240,20 @@ namespace
                 const uint32_t storage = arg(1), songs = arg(3), count = std::min(arg(4), 1024u), song_handles = arg(7);
                 const uint32_t playlist_out = arg(8);
                 std::vector<std::string> paths;
+                std::vector<uint32_t> handles;
                 for (uint32_t i = 0; songs != 0 && i < count; i++)
                 {
                     paths.push_back(ReadGuestUtf16(GuestMemory::Read32(songs + 36 * i)));
+                    handles.push_back(++g_xmp.next_handle);
                     if (song_handles != 0)
-                        GuestMemory::Write32(song_handles + 4 * i, ++g_xmp.next_handle);
+                        GuestMemory::Write32(song_handles + 4 * i, handles.back());
                 }
                 // Xenia stores the storage pointer as the playlist handle the title passes back.
                 const uint32_t handle = storage != 0 ? storage : ++g_xmp.next_handle;
                 LOG_KERNEL(INFO, "XMP: title playlist %08X with %u songs%s%s", handle, count, paths.empty() ? "" : ", first ",
                            paths.empty() ? "" : paths[0].c_str());
                 g_xmp.playlists[handle] = std::move(paths);
+                g_xmp.song_handles[handle] = std::move(handles);
                 if (storage != 0)
                     GuestMemory::Write32(storage, handle);
                 out(playlist_out, handle);
@@ -248,10 +266,11 @@ namespace
             case 0x00070013: // XMPDeleteTitlePlaylist(client, u32* storage)
             {
                 const uint32_t storage = arg(1), handle = storage != 0 ? GuestMemory::Read32(storage) : 0;
+                g_xmp.song_handles.erase(handle);
                 if (g_xmp.playlists.erase(handle) == 0)
                     result = 0x80070490;
                 else if (g_xmp.active_playlist == handle)
-                    g_xmp.active_playlist = 0, g_xmp.state = 0;
+                    g_xmp.active_playlist = 0, g_xmp.state = 0, Kernel::XmpMusic::Stop();
                 break;
             }
             case 0x0007001A: // XMPSetPlaybackController(client, controller, playback client)

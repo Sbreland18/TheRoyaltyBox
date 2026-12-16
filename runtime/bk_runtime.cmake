@@ -81,6 +81,9 @@ add_library(${BK_T}Kernel STATIC
     kernel/game_archive.cpp
     kernel/lzx_decoder.cpp
     audio/xma_codec.cpp
+    audio/asf_reader.cpp
+    audio/wma_stream.cpp
+    kernel/xmp_music.cpp
     audio/ui_sound.cpp
     kernel/host_file.cpp
     kernel/host_os.cpp
@@ -1033,6 +1036,8 @@ if(BK_FIRST_INSTANCE)
 # Dynamic-range presets (audio/dynamic_range.h): portable, no game data needed.
 add_executable(DynamicRangeTest audio/dynamic_range_test.cpp audio/dynamic_range.cpp)
 add_test(NAME audio_dynamic_range COMMAND DynamicRangeTest)
+add_executable(AsfReaderTest audio/asf_reader_test.cpp audio/asf_reader.cpp)
+add_test(NAME audio_asf_reader COMMAND AsfReaderTest)
 
 # Pause on focus loss (kernel/game_pause.h): the title's clocks stand still while paused.
 add_executable(GamePauseTest kernel/game_pause_test.cpp kernel/game_pause.cpp kernel/log.cpp)

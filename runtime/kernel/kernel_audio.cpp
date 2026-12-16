@@ -21,6 +21,7 @@
 // paused (game_pause.h) the thread makes no callbacks.
 
 #include "audio_sink.h"
+#include "xmp_music.h"
 #include "game_pause.h"
 #include "guest_memory.h"
 #include "imports.h"
@@ -369,6 +370,7 @@ PPC_FUNC(__imp__XAudioSubmitRenderDriverFrame)
     {
         std::array<float, Kernel::kAudioFrameChannels * Kernel::kAudioFrameSamples> frame;
         Deinterleave(base + samples, frame.data());
+        Kernel::XmpMusic::MixInto(frame.data()); // the dashboard music player, over the title's audio
         if (g_check)
             AudioCheckFrame(frame.data());
         if (sink != nullptr)

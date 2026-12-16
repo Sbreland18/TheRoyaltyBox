@@ -148,6 +148,8 @@ set(FFMPEG_LIBAVCODEC_SOURCES
     libavcodec/wmaprodec.c
     libavcodec/wma.c
     libavcodec/wma_common.c
+    libavcodec/wmadec.c
+    libavcodec/aactab.c
     libavcodec/bsf/packetsync.c
     libavcodec/bsf/sink.c
     libavcodec/bsf/source.c
