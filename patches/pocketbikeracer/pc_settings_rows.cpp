@@ -1,6 +1,7 @@
 // Pocketbike Racer: a PC SETTINGS row in the Options screen and in the pause menu (CLAUDE.md
-// §0.2.10; graphics.ini PcSettingsInOptions). Selecting it opens the port's PC Settings
-// (runtime/kernel/pc_settings.h); closing it leaves the cursor on the row.
+// §0.2.10; graphics.ini PcSettingsInOptions), and an ACHIEVEMENTS row in the pause menu.
+// Selecting PC SETTINGS opens the port's PC Settings (runtime/kernel/pc_settings.h); closing it
+// leaves the cursor on the row.
 //
 // How the rows work (every address and instruction below is this title's own; the screens
 // and their builder are described in live_menu_rows.cpp).
@@ -28,8 +29,14 @@
 // Options, CREDITS' Right neighbour becomes the new row and the new row's Right neighbour is
 // PLAYER STATS (the line wraps as before). sub_820C50B8 is hooked: for a row with action 20 on
 // those screens it opens PC Settings and returns 1 (handled), as the game's own actions do.
+// The pause menu also gets an ACHIEVEMENTS row (CLAUDE.md §0.2.5; always, PcSettingsInOptions or
+// not), a copy of OPTIONS with the action id 21 put before PC SETTINGS: RESUME / OPTIONS /
+// ACHIEVEMENTS / PC SETTINGS / MAIN MENU. The same hook opens the achievement list for it
+// (runtime/kernel/achievement_list.h, as XamShowAchievementsUI does) and returns 1; closing the
+// list (F4, Escape, B, right click) leaves the cursor on the row.
 // Hash gate: the instruction words above and live_menu_rows.cpp's are compared first; on any
 // difference nothing changes and a LOG_PATCH warning is written.
+#include "achievement_list.h"
 #include "guest_memory.h"
 #include "log.h"
 #include "menu_rows.h"
@@ -48,9 +55,11 @@ namespace
     constexpr uint32_t kOptionsScreen = 39;
     constexpr uint32_t kPauseScreen = 32;
     constexpr uint32_t kAction = 20; // the new row's action id; unused on both screens
+    constexpr uint32_t kAchievementsAction = 21; // the pause menu's ACHIEVEMENTS row; unused too
     constexpr uint32_t kIdTable = 128; // screen + 128 + 4 * action id: that row's index
     constexpr uint32_t kMaxRows = 40;  // the builder's stack buffer holds about 50
     constexpr char kText[] = "PC SETTINGS";
+    constexpr char kAchievementsText[] = "ACHIEVEMENTS";
 
     struct CodeWords
     {
@@ -79,14 +88,10 @@ namespace
         std::memcpy(base + address, &value, 4);
     }
 
-    bool Enabled(const uint8_t* base)
+    // The instruction words are the title's (checked once).
+    bool CodeMatches(const uint8_t* base)
     {
-        static const bool enabled = [base] {
-            if (!Port::Config::Get().pc_settings_in_options)
-            {
-                LOG_PATCH(INFO, "PC Settings rows: off (PcSettingsInOptions off)");
-                return false;
-            }
+        static const bool matches = [base] {
             for (const CodeWords& c : kExpected)
                 for (uint32_t i = 0; i < c.count; ++i)
                     if (const uint32_t got = Load32(base, c.address + 4 * i); got != c.words[i])
@@ -97,19 +102,53 @@ namespace
                     }
             return true;
         }();
+        return matches;
+    }
+
+    bool Enabled(const uint8_t* base)
+    {
+        static const bool enabled = [base] {
+            if (!Port::Config::Get().pc_settings_in_options)
+            {
+                LOG_PATCH(INFO, "PC Settings rows: off (PcSettingsInOptions off)");
+                return false;
+            }
+            return CodeMatches(base);
+        }();
         return enabled;
     }
 
-    // "PC SETTINGS" in guest memory, made once.
-    uint32_t Text(uint8_t* base)
+    // `text` in guest memory, made once per text.
+    uint32_t Text(uint8_t* base, const char* text, uint32_t& at)
     {
-        static const uint32_t text = [base] {
-            const uint32_t at = GuestMemory::Alloc(sizeof(kText));
-            if (at != 0)
-                std::memcpy(base + at, kText, sizeof(kText));
-            return at;
-        }();
-        return text;
+        if (at == 0 && (at = GuestMemory::Alloc(uint32_t(std::strlen(text) + 1))) != 0)
+            std::memcpy(base + at, text, std::strlen(text) + 1);
+        return at;
+    }
+
+    // The rows' action id -> row index table, written again for every row.
+    void WriteIdTable(uint8_t* base, uint32_t screen, uint32_t rows)
+    {
+        const uint32_t count = Load32(base, screen + 4);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint32_t action = Load32(base, rows + i * kRowSize + 332);
+            if (action < 64)
+                Store32(base, screen + kIdTable + 4 * action, i);
+        }
+    }
+
+    // A copy of row `source` put after it, with `action` and `text`; returns its address.
+    uint32_t InsertAfter(uint8_t* base, uint32_t screen, uint32_t rows, uint32_t source, uint32_t action, uint32_t text)
+    {
+        const uint32_t count = Load32(base, screen + 4), at = source + 1;
+        const uint32_t from = rows + source * kRowSize, row = rows + at * kRowSize;
+        std::memmove(base + row + kRowSize, base + row, size_t(count - at) * kRowSize);
+        std::memcpy(base + row, base + from, kRowSize);
+        Store32(base, row + 332, action);
+        Store32(base, row + 252, text);
+        Store32(base, screen + 4, count + 1);
+        return row;
     }
 
     bool IsTextRow(const uint8_t* base, uint32_t row)
@@ -123,70 +162,82 @@ namespace PbrMenuRows
     void AddPcSettingsRow(uint8_t* base, uint32_t screen, uint32_t rows)
     {
         const uint32_t id = Load32(base, screen);
-        if ((id != kOptionsScreen && id != kPauseScreen) || !Enabled(base))
+        if (id != kOptionsScreen && id != kPauseScreen)
+            return;
+        const bool pc_settings = Enabled(base);
+        const bool achievements = id == kPauseScreen && CodeMatches(base);
+        if (!pc_settings && !achievements)
             return;
         const uint32_t count = Load32(base, screen + 4);
-        if (count == 0 || count >= kMaxRows)
+        if (count == 0 || count + 2 >= kMaxRows)
             return;
-        // Where the row goes: Options, after its last text row (CREDITS); pause, after OPTIONS
-        // (action 2).
+        // Where the rows go: Options, after its last text row (CREDITS); pause, after OPTIONS
+        // (action 2): ACHIEVEMENTS, then PC SETTINGS.
         int source = -1;
         for (uint32_t i = 0; i < count; ++i)
         {
             const uint32_t row = rows + i * kRowSize;
-            if (Load32(base, row + 332) == kAction)
+            if (Load32(base, row + 332) == kAction || Load32(base, row + 332) == kAchievementsAction)
                 return; // already there
             if (!IsTextRow(base, row))
                 continue;
             if (id == kOptionsScreen || Load32(base, row + 332) == 2)
                 source = int(i);
         }
-        const uint32_t text = Text(base);
-        if (source < 0 || text == 0)
+        static uint32_t pc_text = 0, achievements_text = 0;
+        if (source < 0 || Text(base, kText, pc_text) == 0 || Text(base, kAchievementsText, achievements_text) == 0)
         {
             LOG_PATCH(WARN, "PC Settings rows: screen %u has no row to copy; left as it is", id);
             return;
         }
-        const uint32_t at = uint32_t(source) + 1;
-        const uint32_t from = rows + uint32_t(source) * kRowSize, row = rows + at * kRowSize;
-        std::memmove(base + row + kRowSize, base + row, size_t(count - at) * kRowSize);
-        std::memcpy(base + row, base + from, kRowSize);
-        Store32(base, row + 332, kAction);
-        Store32(base, row + 252, text);
-        Store32(base, screen + 4, count + 1);
-        if (id == kOptionsScreen)
+        if (achievements)
         {
-            // The line's two ends name each other (PLAYER STATS <-> CREDITS): CREDITS now leads
-            // to the new row, and the new row back to where CREDITS led.
-            const uint32_t right = Load32(base, from + 440);
-            Store32(base, from + 440, kAction);
-            Store32(base, row + 436, Load32(base, from + 332));
-            Store32(base, row + 440, right);
-            for (uint32_t i = 0; i < count + 1; ++i)
+            InsertAfter(base, screen, rows, uint32_t(source), kAchievementsAction, achievements_text);
+            LOG_PATCH(INFO, "PC Settings rows: pause menu row %u added (\"%s\")", source + 1, kAchievementsText);
+            ++source;
+        }
+        if (pc_settings)
+        {
+            const uint32_t from = rows + uint32_t(source) * kRowSize;
+            const uint32_t row = InsertAfter(base, screen, rows, uint32_t(source), kAction, pc_text);
+            if (id == kOptionsScreen)
             {
-                const uint32_t r = rows + i * kRowSize;
-                if (Load32(base, r + 332) == right && Load32(base, r + 436) == Load32(base, from + 332))
-                    Store32(base, r + 436, kAction);
+                // The line's two ends name each other (PLAYER STATS <-> CREDITS): CREDITS now
+                // leads to the new row, and the new row back to where CREDITS led.
+                const uint32_t right = Load32(base, from + 440);
+                Store32(base, from + 440, kAction);
+                Store32(base, row + 436, Load32(base, from + 332));
+                Store32(base, row + 440, right);
+                for (uint32_t i = 0; i < count + 1; ++i)
+                {
+                    const uint32_t r = rows + i * kRowSize;
+                    if (Load32(base, r + 332) == right && Load32(base, r + 436) == Load32(base, from + 332))
+                        Store32(base, r + 436, kAction);
+                }
             }
+            LOG_PATCH(INFO, "PC Settings rows: %s row %d added (\"%s\")", id == kOptionsScreen ? "Options" : "pause menu",
+                      source + 1, kText);
         }
-        for (uint32_t i = 0; i < count + 1; ++i)
-        {
-            const uint32_t action = Load32(base, rows + i * kRowSize + 332);
-            if (action < 64)
-                Store32(base, screen + kIdTable + 4 * action, i);
-        }
-        LOG_PATCH(INFO, "PC Settings rows: %s row %u added (\"%s\")", id == kOptionsScreen ? "Options" : "pause menu", at, kText);
+        WriteIdTable(base, screen, rows);
     }
 }
 
 PPC_FUNC(sub_820C50B8)
 {
     const uint32_t screen = ctx.r3.u32, row = ctx.r4.u32;
-    if (screen != 0 && row != 0 && Load32(base, row + 332) == kAction &&
-        (Load32(base, screen) == kOptionsScreen || Load32(base, screen) == kPauseScreen) && Enabled(base))
+    const uint32_t action = row != 0 ? Load32(base, row + 332) : 0, id = screen != 0 ? Load32(base, screen) : 0;
+    if (action == kAction && (id == kOptionsScreen || id == kPauseScreen) && Enabled(base))
     {
         LOG_PATCH(INFO, "PC Settings rows: PC SETTINGS selected; opening PC Settings");
         Port::PcSettings::RequestOpen();
+        ctx.r3.u64 = 1;
+        return;
+    }
+    if (action == kAchievementsAction && id == kPauseScreen && CodeMatches(base))
+    {
+        const bool shown = Port::AchievementList::OpenForTitle(nullptr);
+        LOG_PATCH(INFO, "PC Settings rows: ACHIEVEMENTS selected; %s",
+                  shown ? "achievement list open" : "list not available");
         ctx.r3.u64 = 1;
         return;
     }
