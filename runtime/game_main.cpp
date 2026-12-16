@@ -720,12 +720,14 @@ int main(int argc, char** argv)
         if (unfocus_at >= 0.0 && elapsed >= unfocus_at)
         {
             LOG_KERNEL(INFO, "--unfocus: window focus lost (simulated)");
+            audio.SetFocused(false); // the focus mute too, as a real focus change
             Port::SetWindowFocused(false);
             unfocus_at = -1.0;
         }
         else if (unfocus_at < 0.0 && refocus_at >= 0.0 && elapsed >= refocus_at)
         {
             LOG_KERNEL(INFO, "--unfocus: window focus back (simulated)");
+            audio.SetFocused(true);
             Port::SetWindowFocused(true);
             refocus_at = -1.0;
         }
