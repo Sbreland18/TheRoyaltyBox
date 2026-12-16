@@ -153,11 +153,54 @@ namespace
         return files;
     }
 
-    // Copy `package` to backups\<type>\<name>\<timestamp>\ and keep the newest kBackupsKept.
+    // Whether folders `a` and `b` hold the same files with the same bytes.
+    bool SameTree(const fs::path& a, const fs::path& b)
+    {
+        std::error_code ec;
+        std::vector<fs::path> files;
+        size_t count_b = 0;
+        for (auto it = fs::recursive_directory_iterator(a, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+            if (it->is_regular_file(ec))
+                files.push_back(it->path().lexically_relative(a));
+        if (ec)
+            return false;
+        for (auto it = fs::recursive_directory_iterator(b, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+            if (it->is_regular_file(ec))
+                count_b++;
+        if (ec || count_b != files.size())
+            return false;
+        for (const fs::path& rel : files)
+        {
+            std::ifstream fa(a / rel, std::ios::binary), fb(b / rel, std::ios::binary);
+            if (!fa || !fb)
+                return false;
+            if (!std::equal(std::istreambuf_iterator<char>(fa), std::istreambuf_iterator<char>(), std::istreambuf_iterator<char>(fb),
+                            std::istreambuf_iterator<char>()))
+                return false;
+        }
+        return true;
+    }
+
+    // Copy `package` to backups\<type>\<name>\<timestamp>\ and keep the newest kBackupsKept. A
+    // package the same as the newest backup is not copied again (round 35: every save backed
+    // up twice, when the file was replaced and when it was closed, so the five kept copies
+    // held about two different saves).
     void Backup(const fs::path& package, uint32_t content_type, const std::string& file_name, const char* why)
     {
         std::error_code ec;
         const fs::path root = TypeRoot("backups", content_type) / file_name;
+        {
+            std::vector<fs::path> existing;
+            for (auto& e : fs::directory_iterator(root, ec))
+                if (e.is_directory())
+                    existing.push_back(e.path());
+            if (!existing.empty() && SameTree(package, *std::max_element(existing.begin(), existing.end())))
+            {
+                LOG_KERNEL(INFO, "xam content: %s not backed up (%s): the same as its newest backup", file_name.c_str(), why);
+                return;
+            }
+            ec.clear();
+        }
         const auto now = std::chrono::system_clock::now();
         const std::time_t t = std::chrono::system_clock::to_time_t(now);
         std::tm tm{};
