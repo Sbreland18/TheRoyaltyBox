@@ -17,7 +17,7 @@
 //    The hook on that memset (sub_820C2FD0, this call only) writes the back-buffer size and a
 //    tiling table for it.
 //
-// 2. The camera's pixel aspect, sub_822CC718:
+// 2. The movie renderer's pixel aspect, sub_822CC718 (as sub_822E88F8 in Big Bumpin'):
 //      822CC7A0  D1BF0084  stfs f13,132(r31)
 //      822CC7A8  D19F0088  stfs f12,136(r31)
 //      822CC7B4  C00B7C5C  lfs f0,31836(r11)      16/9 (0x82077C5C)
@@ -39,6 +39,27 @@
 //    at their own proportions. Two more such functions, sub_823EC918 and sub_82413E68, were
 //    not called on that route and are left alone.
 //
+// 4. The camera's field of view: the vertical angle from the horizontal one and the screen
+//    aspect at 0x82643C38, in sub_8246EE30(hfov):
+//      8246EE48  4BC55DC9  bl 0x820c4c10          tan(hfov / 2)
+//      8246EE4C  FDA00818  frsp f13,f1
+//      8246EE50  3D608264  lis r11,-32156
+//      8246EE54  396B3870  addi r11,r11,14448
+//      8246EE58  C00B03C8  lfs f0,968(r11)        screen aspect
+//      8246EE5C  EC2D0024  fdivs f1,f13,f0
+//      8246EE60  4BC538E9  bl 0x820c2748          atan
+//    and inline in the camera's field-of-view setter, sub_8242A998:
+//      8242A9F0  4BC9A221  bl 0x820c4c10
+//      8242A9F4  FDA00818  frsp f13,f1
+//      8242A9F8  3D608264  lis r11,-32156
+//      8242A9FC  396B3870  addi r11,r11,14448
+//      8242AA00  C00B03C8  lfs f0,968(r11)
+//      8242AA04  EC2D0024  fdivs f1,f13,f0
+//      8242AA08  4BC97D41  bl 0x820c2748
+//    As in Big Bumpin' (item 4 there): while they run the aspect reads as at most 16/9
+//    (FovScope), so above 16:9 the view is as tall as at 16:9 and wider (Hor+); 16:10 keeps
+//    the title's own Vert+.
+//
 // Hash gate: the words above are compared once; on any difference nothing changes (1280x720,
 // pillarboxed) and a LOG_PATCH warning is written.
 #include "../blitzware_common/engine_widescreen.h"
@@ -59,6 +80,8 @@ extern "C" void __imp__sub_82555558(PPCContext& ctx, uint8_t* base);
 extern "C" void __imp__sub_82555DE8(PPCContext& ctx, uint8_t* base);
 extern "C" void __imp__sub_8255B258(PPCContext& ctx, uint8_t* base);
 extern "C" void __imp__sub_8255C218(PPCContext& ctx, uint8_t* base);
+extern "C" void __imp__sub_8246EE30(PPCContext& ctx, uint8_t* base);
+extern "C" void __imp__sub_8242A998(PPCContext& ctx, uint8_t* base);
 
 namespace
 {
@@ -67,6 +90,7 @@ namespace
     constexpr uint32_t kScreenGlobal = 0x82640D50;
     constexpr uint32_t kTables720 = 0x825AB250; // 3 pointers: 2x, 2x, 4x multisampling
     constexpr uint32_t kEnginePointer = 0x82649D0C;
+    constexpr uint32_t kScreenAspect = 0x82643C38; // 0x82643870 + 968
 
     struct CodeWords
     {
@@ -111,6 +135,10 @@ namespace
         {0x8255B36C, {0xC00B7AAC}, 1},
         {0x8255C2DC, {0x807D9D0C}, 1},
         {0x8255C2F8, {0x8163005C}, 1},
+        {0x8246EE48, {0x4BC55DC9, 0xFDA00818, 0x3D608264, 0x396B3870}, 4},
+        {0x8246EE58, {0xC00B03C8, 0xEC2D0024, 0x4BC538E9}, 3},
+        {0x8242A9F0, {0x4BC9A221, 0xFDA00818, 0x3D608264, 0x396B3870}, 4},
+        {0x8242AA00, {0xC00B03C8, 0xEC2D0024, 0x4BC97D41}, 3},
     };
     bool Enabled(const uint8_t* base)
     {
@@ -125,7 +153,7 @@ namespace
                                   c.address + 4 * i, got, c.words[i]);
                         return false;
                     }
-            LOG_PATCH(INFO, "Widescreen: back buffer %ux%u (engine size, tiling, pixel aspect, 16:9 HUD)", W::Width(), W::Height());
+            LOG_PATCH(INFO, "Widescreen: back buffer %ux%u (engine size, tiling, 16:9 HUD, Hor+ view)", W::Width(), W::Height());
             return true;
         }();
         return enabled;
@@ -186,3 +214,18 @@ UI_HOOK(sub_82555558)
 UI_HOOK(sub_82555DE8)
 UI_HOOK(sub_8255B258)
 UI_HOOK(sub_8255C218)
+
+// The field-of-view code (above): the screen aspect reads as at most 16/9 while it runs.
+#define FOV_HOOK(name)                                 \
+    PPC_FUNC(name)                                     \
+    {                                                  \
+        if (!Enabled(base))                            \
+        {                                              \
+            __imp__##name(ctx, base);                  \
+            return;                                    \
+        }                                              \
+        W::FovScope fov(base, kScreenAspect);          \
+        __imp__##name(ctx, base);                      \
+    }
+FOV_HOOK(sub_8246EE30)
+FOV_HOOK(sub_8242A998)

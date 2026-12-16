@@ -11,9 +11,13 @@
 //   global+284, before clearing the presentation parameters at global+108 (124 bytes) and
 //   copying the size into them. At that clear the size becomes W x H and the table one of
 //   bands for W x H (MakeTilingTable).
-// - The camera's pixel aspect (view +140) is (16/9) / (back-buffer width / height): 1 at
-//   1280x720. It is kept at 1 (square pixels), so the projection follows the back buffer:
-//   Hor+ above 16:9.
+// - The camera's field of view: the title keeps a horizontal angle and derives the vertical
+//   one from the screen's aspect (a global): vfov = 2 atan(tan(hfov / 2) / aspect). Below 16:9
+//   (16:10) that already shows more above and below (Vert+); above it the picture would lose
+//   its top and bottom, so there the vertical angle is derived from 16:9 instead (FovScope):
+//   the same height as at 16:9 and more at the sides (Hor+).
+// - The movie renderer's pixel aspect (its view +140) is (16/9) / (width / height); it is kept
+//   at 1 so the quad it fits to the screen keeps square pixels.
 // - The engine object's screen size (+92 width, +96 height) is what the HUD and the menus lay
 //   out in (a 640x480 space scaled by it). The title's HUD and menu code sees the largest 16:9
 //   box in W x H instead (UiScope), and draws centred in it at its own proportions.
@@ -54,4 +58,20 @@ namespace BKPatches::EngineWidescreen
     };
     // The 16:9 box: W x (W * 9 / 16) or (H * 16 / 9) x H, whichever fits.
     void UiBox(uint32_t& width, uint32_t& height);
+
+    // While alive, the screen-aspect float at `aspect_address` reads as at most 16/9, so the
+    // vertical field of view derived from it is never narrower than at 16:9.
+    class FovScope
+    {
+    public:
+        FovScope(uint8_t* base, uint32_t aspect_address);
+        ~FovScope();
+        FovScope(const FovScope&) = delete;
+        FovScope& operator=(const FovScope&) = delete;
+
+    private:
+        uint8_t* m_base;
+        uint32_t m_address = 0;
+        float m_aspect = 0.0f;
+    };
 }

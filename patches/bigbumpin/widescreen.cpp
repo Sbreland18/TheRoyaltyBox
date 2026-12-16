@@ -21,14 +21,16 @@
 //    back-buffer size and a tiling table for it (MakeTilingTable; the 720p tables are two
 //    640-wide columns for 2x multisampling and four 192-line bands for 4x).
 //
-// 2. The camera's pixel aspect, sub_822E88F8 (view object r3):
+// 2. The movie renderer's pixel aspect, sub_822E88F8 (its view object r3; sub_822E8D40 fits
+//    the movie's quad to the screen with it):
 //      822E8980  D1BF0084  stfs f13,132(r31)      back-buffer width
 //      822E8988  D19F0088  stfs f12,136(r31)      height
 //      822E8994  C00B6254  lfs f0,25172(r11)      16/9 (0x82086254)
 //      822E89A4  EDAD6024  fdivs f13,f13,f12
 //      822E89B8  EC006824  fdivs f0,f0,f13
 //      822E89BC  D01F008C  stfs f0,140(r31)       (16/9) / (width / height)
-//    The hook stores 1 at +140 after it (square pixels: Hor+ wider than 16:9).
+//    The hook stores 1 at +140 after it (square pixels: the quad is fitted at 16:9, centred).
+//    Measured: the movies still fill the width; what draws them is not this quad (open).
 //
 // 3. The HUD and menus, sub_8242BCB0, read the engine object's screen size (the object at
 //    the pointer 0x826EB104) and scale their 640x480 layout by it:
@@ -41,6 +43,20 @@
 //    proportions, centred. The other readers of +92 (the 3D viewport, sub_8244AE70, among
 //    them) see the full size. Measured at 21:9: the match HUD sits in the centred 16:9 area
 //    and the bar over the player's car stays over the car.
+//
+// 4. The camera's field of view, sub_8249FAD8(hfov in radians): the vertical angle from the
+//    horizontal one and the screen aspect at 0x826E5008:
+//      8249FAF8  4BF4ECA1  bl 0x823ee798          tan(hfov / 2)
+//      8249FAFC  FDA00818  frsp f13,f1
+//      8249FB00  3D60826E  lis r11,-32146
+//      8249FB04  396B4C40  addi r11,r11,19520
+//      8249FB08  C00B03C8  lfs f0,968(r11)        screen aspect
+//      8249FB0C  EC2D0024  fdivs f1,f13,f0
+//      8249FB10  4BF4EED9  bl 0x823ee9e8          atan
+//    So the horizontal view is kept: Vert+ at 16:10, but above 16:9 the top and bottom are
+//    cut (measured at 21:9: 70 degrees across gives 33 degrees up, against 43 at 16:9). While
+//    it runs the aspect reads as at most 16/9 (FovScope): above 16:9 the view is as tall as
+//    at 16:9 and wider (Hor+).
 //
 // Hash gate: the words above are compared once; on any difference nothing changes (the
 // picture stays 1280x720, pillarboxed by the presenter) and a LOG_PATCH warning is written.
@@ -55,6 +71,7 @@ extern "C" void __imp__sub_824A78E0(PPCContext& ctx, uint8_t* base);
 extern "C" void __imp__sub_823F0DF0(PPCContext& ctx, uint8_t* base);
 extern "C" void __imp__sub_822E88F8(PPCContext& ctx, uint8_t* base);
 extern "C" void __imp__sub_8242BCB0(PPCContext& ctx, uint8_t* base);
+extern "C" void __imp__sub_8249FAD8(PPCContext& ctx, uint8_t* base);
 
 namespace
 {
@@ -63,6 +80,7 @@ namespace
     constexpr uint32_t kScreenGlobal = 0x826E2110;
     constexpr uint32_t kTables720 = 0x8264B0C4; // 3 pointers: 2x, 2x, 4x multisampling
     constexpr uint32_t kEnginePointer = 0x826EB104;
+    constexpr uint32_t kScreenAspect = 0x826E5008; // 0x826E4C40 + 968
 
     struct CodeWords
     {
@@ -87,6 +105,8 @@ namespace
         {0x8242BE38, {0x816BB104, 0x814B0060, 0x816B005C}, 3},
         {0x8242BEA4, {0xC00B6040}, 1},
         {0x8242BEB0, {0xC1AB6044}, 1},
+        {0x8249FAF8, {0x4BF4ECA1, 0xFDA00818, 0x3D60826E, 0x396B4C40}, 4},
+        {0x8249FB08, {0xC00B03C8, 0xEC2D0024, 0x4BF4EED9}, 3},
     };
 
     bool Enabled(const uint8_t* base)
@@ -102,7 +122,7 @@ namespace
                                   c.address + 4 * i, got, c.words[i]);
                         return false;
                     }
-            LOG_PATCH(INFO, "Widescreen: back buffer %ux%u (engine size, tiling, pixel aspect, 16:9 HUD)", W::Width(), W::Height());
+            LOG_PATCH(INFO, "Widescreen: back buffer %ux%u (engine size, tiling, 16:9 HUD, Hor+ view)", W::Width(), W::Height());
             return true;
         }();
         return enabled;
@@ -152,4 +172,15 @@ PPC_FUNC(sub_8242BCB0)
     }
     W::UiScope ui(base, kEnginePointer);
     __imp__sub_8242BCB0(ctx, base);
+}
+
+PPC_FUNC(sub_8249FAD8)
+{
+    if (!Enabled(base))
+    {
+        __imp__sub_8249FAD8(ctx, base);
+        return;
+    }
+    W::FovScope fov(base, kScreenAspect);
+    __imp__sub_8249FAD8(ctx, base);
 }

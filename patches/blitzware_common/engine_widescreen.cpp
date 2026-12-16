@@ -95,4 +95,21 @@ namespace BKPatches::EngineWidescreen
         Store32(m_base, m_object + 92, m_width);
         Store32(m_base, m_object + 96, m_height);
     }
+
+    FovScope::FovScope(uint8_t* base, uint32_t aspect_address) : m_base(base)
+    {
+        constexpr float kWidest = 16.0f / 9.0f;
+        const float aspect = LoadFloat(base, aspect_address);
+        if (!(aspect > kWidest))
+            return;
+        m_address = aspect_address;
+        m_aspect = aspect;
+        StoreFloat(base, aspect_address, kWidest);
+    }
+
+    FovScope::~FovScope()
+    {
+        if (m_address != 0)
+            StoreFloat(m_base, m_address, m_aspect);
+    }
 }
