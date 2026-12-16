@@ -47,6 +47,7 @@
 // is built, drawn and navigated with five rows. Any other contents: nothing changes, a LOG_PATCH
 // warning is written.
 #include "log.h"
+#include "menu_rows.h"
 #include "port_config.h"
 #include "vfs.h"
 
@@ -63,6 +64,7 @@ namespace
     constexpr uint32_t kStreamStart = 0x1000;
     constexpr uint32_t kSizeWord = 0x30028;
     constexpr uint32_t kStreamSize = 0x2D4BB;
+    constexpr uint32_t kStreamEndLimit = 0x2F000; // the file name table (block 0x2F) starts here
     constexpr uint32_t kMenuChildCounts = 0x15E8; // 01 10 01 10
     constexpr uint8_t kMenuChildren = 16;
 
@@ -153,19 +155,24 @@ namespace
         return enabled;
     }
 
+    uint32_t HideRows(uint8_t* data, uint32_t end);
+
     void Filter(const std::string& guest_path, uint64_t offset, uint8_t* data, uint32_t size)
     {
-        if (!IsMenuPackage(guest_path) || !Enabled())
+        if (!IsMenuPackage(guest_path))
+            return;
+        const bool live = Enabled(), pc_settings = BbMenuRows::PcSettingsRowWanted();
+        if (!live && !pc_settings)
             return;
         if (offset != 0 || size != kFileSize)
         {
-            LOG_PATCH(WARN, "Live menu rows: %s read @%llu len %u, not whole; main menu left as it is", guest_path.c_str(),
+            LOG_PATCH(WARN, "Live menu rows: %s read @%llu len %u, not whole; menus left as they are", guest_path.c_str(),
                       static_cast<unsigned long long>(offset), size);
             return;
         }
         if (const uint64_t hash = Fnv1a64(data, size); hash != kFileHash)
         {
-            LOG_PATCH(WARN, "Live menu rows: %s hash %016llX, expected %016llX; main menu left as it is", guest_path.c_str(),
+            LOG_PATCH(WARN, "Live menu rows: %s hash %016llX, expected %016llX; menus left as they are", guest_path.c_str(),
                       static_cast<unsigned long long>(hash), static_cast<unsigned long long>(kFileHash));
             return;
         }
@@ -191,6 +198,17 @@ namespace
                 return;
             }
 
+        uint32_t end = kStreamStart + kStreamSize;
+        if (live)
+            end = HideRows(data, end);
+        if (pc_settings)
+            end = BbMenuRows::AddPcSettingsRow(data, end, kStreamEndLimit);
+        Store32(data + kSizeWord, end - kStreamStart);
+    }
+
+    // Removes the two rows (the stream ends at `end`); returns the stream's new end.
+    uint32_t HideRows(uint8_t* data, uint32_t end)
+    {
         for (const Move& m : kMoves)
             StoreFloat(data + m.y_offset, m.to);
         for (const Relink& r : kRelinks)
@@ -198,7 +216,6 @@ namespace
         const uint8_t children = uint8_t(kMenuChildren - std::size(kCuts));
         data[kMenuChildCounts + 1] = children;
         data[kMenuChildCounts + 3] = children;
-        uint32_t end = kStreamStart + kStreamSize;
         for (const Cut& c : kCuts)
         {
             const uint32_t length = c.end - c.begin;
@@ -207,7 +224,7 @@ namespace
             std::memset(data + end, 0, length);
             LOG_PATCH(INFO, "Live menu rows: main menu row %s removed (%u bytes)", c.name, length);
         }
-        Store32(data + kSizeWord, end - kStreamStart);
+        return end;
     }
 
     [[maybe_unused]] const bool g_registered = (Vfs::AddReadFilter(Filter), true);
