@@ -903,6 +903,9 @@ set(BK_TEST_SAVE_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save")
 set(BK_TEST_MODS_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_mods")   # scratch, empty
 set(BK_TEST_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_config") # scratch
 file(MAKE_DIRECTORY "${BK_TEST_MODS_DIR}" "${BK_TEST_CONFIG_DIR}")
+# The render checks look at a fixed swap number and press buttons at fixed seconds, so they run
+# at the titles' own Xbox 360 pacing (UnlockFrameRate off; patches/<game>/frame_rate.cpp).
+file(WRITE "${BK_TEST_CONFIG_DIR}/graphics.ini" "UnlockFrameRate = off\n")
 # First front-end file each title opens (measured on each title's own headless boot, Phase 1,
 # docs/phase1-boot.md). Pocketbike Racer keeps its front end in data360.wad; its attract movie
 # plays only once the title screen has sat idle, so it marks the front end there.
@@ -982,7 +985,7 @@ if(TARGET ${BK_GAME_NAME}Recomp AND BK_XEX_STEM STREQUAL "default")
 
     set(BK_TEST_CONFIG_VK_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_config_vulkan")
     file(MAKE_DIRECTORY "${BK_TEST_CONFIG_VK_DIR}")
-    file(WRITE "${BK_TEST_CONFIG_VK_DIR}/graphics.ini" "Backend = vulkan\n")
+    file(WRITE "${BK_TEST_CONFIG_VK_DIR}/graphics.ini" "Backend = vulkan\nUnlockFrameRate = off\n")
     set(BK_LEVEL_SAVE_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save_level")
     set(BK_LEVEL_SAVE_VK_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save_level_vulkan")
     set(BK_RENDER_COMMON --game-dir "${BK_GAME_DIR}" --mods-dir "${BK_TEST_MODS_DIR}" --mute --no-pause-unfocused --timeout 200)
