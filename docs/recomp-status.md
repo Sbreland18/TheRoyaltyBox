@@ -31,6 +31,30 @@ Four switch sites (Big Bumpin' 0x82490188 / 0x82571134, Sneak King 0x82460D84 / 
 are bounded by the size of their table only: no compare guards them in the function or its
 callers. See `docs/open-items.md`.
 
+## Second executables: CharacterTool.xex (Phase 3)
+
+Big Bumpin' and Pocketbike Racer each carry `CharacterTool.xex` (the Create Character menu
+starts it with XamLoaderLaunchTitle). Each is unpacked to `source/<disc>/CharacterTool_unpacked.xex`
+(`tools/xex_unpack.py`) and recompiled from its own config (`tools/<id>_chartool/`); every
+address in it was found in that image, none carried over from default.xex. Run on the dev PC,
+2026-12-15 (round 28).
+
+| Title | Functions | Unsupported instr. | Switch errors | Missed jump tables | Split functions | `// ERROR` | XenonRecomp exit |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Big Bumpin' CharacterTool (`bigbumpin_chartool`) | 12,532 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Pocketbike Racer CharacterTool (`pocketbikeracer_chartool`) | 12,532 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+| Step | Big Bumpin' CharacterTool | Pocketbike Racer CharacterTool |
+| :--- | :--- | :--- |
+| Image | 6,037,504 bytes, TitleID 4D538801, 8,193 `.pdata` entries | 6,037,504 bytes, TitleID 4D538803, 8,193 `.pdata` entries |
+| Helpers (find_helpers.py, full sequence) | 8 verified, 0x82282210-0x8228759C | 8 verified, same addresses |
+| `invalid_instructions` (pdata_scan.py) | EH handler word 0x823BBC84 (35 of 38 flagged starts, nowhere else in .text), zero words | 0x823BBC1C (35 of 38), zero words |
+| XenonAnalyse | 223 tables | 223 tables |
+| First XenonRecomp run | 12,548 fns, 0 unsupported, 0 switch errors, 18 `// ERROR`, 2 split, 1 verified + 5 review missed tables | same |
+| Missed tables added | 1 verified (0x8221CEE8, cmplwi r19,20) + 5 reviewed: 0x822F4604 (in-function cmplwi 5), 0x823781F8 / 0x82378348 (caller cmplwi 33 / 18), 0x8238BA7C (caller cmplwi 5), 0x82395F2C (26 words, bounded by the table only, as Big Bumpin's default.xex 0x82490188) | same sites, 0x20 lower from 0x822F45E4 on |
+| `functions` sizes | 0x822F44F8 size 0x1B8, 0x82395F10 size 0x320 (their tables' cases had been split off) | 0x822F44D8 size 0x1B8, 0x82395EF0 size 0x320 |
+| Final | 12,532 fns, all counts 0 | 12,532 fns, all counts 0 |
+
 ## Build
 
 Full build (`build\main`, all three `BK_BUILD_*` ON): 0 warnings; all six executables link.
