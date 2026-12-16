@@ -51,3 +51,17 @@
   (Phase 3 scope question).
 * Signed texture components are sampled as unsigned. Render-target pitches other than 1280 are
   drawn into the 1280x720 logical target. Both are logged once.
+
+## From Phase 3 (2026-12-16)
+
+* Vulkan cannot read a texture back inside a frame (`Rhi::CanReadTextureInFrame` false), so
+  one-off resolves the CPU reads (Create Character thumbnail) reach guest memory a frame late
+  and the tool saves a black picture. Needs a mid-frame submit-and-wait in the Vulkan backend.
+* The King Games ident movie (7.57 s in its header) ends after about 5.4 s in all three games:
+  a decode stop or a short video stream. Pocketbike Racer's two company idents do not skip
+  with A. A/V sync of the long movies is unmeasured.
+* Profile-settings saves (XamUserWriteProfileSettings) get no rolling backups.
+* Imports never reached on the Phase 3 routes keep logged failures (network, XAM tasks,
+  friends / gamer card / message box UI, STFS devices, XeKeys); revisit any that a later route
+  hits.
+* XAudio2 output has no underrun counter, and its summary is written only by the destructor.
