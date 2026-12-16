@@ -334,7 +334,15 @@ namespace
         if (result == Xam::X_ERROR_SUCCESS && license_ptr != 0)
             GuestMemory::Write32(license_ptr, 0);
         if (result != Xam::X_ERROR_SUCCESS)
-            LOG_KERNEL(INFO, "xam content: create flags %08X -> error %u (lr=%08X)", ctx.r6.u32, result, uint32_t(ctx.lr));
+        {
+            uint32_t content_type = 0;
+            std::string file_name;
+            if (!ReadContentData(ctx.r5.u32, content_type, file_name))
+                file_name.clear();
+            LOG_KERNEL(INFO, "xam content: create %s:\\ (type %08X, \"%s\") flags %08X -> error %u (lr=%08X)",
+                       ReadGuestString(ctx.r4.u32, 64).c_str(), content_type, file_name.c_str(), ctx.r6.u32, result,
+                       uint32_t(ctx.lr));
+        }
         if (overlapped != 0)
         {
             Xam::CompleteOverlapped(overlapped, result, Xam::HresultFromWin32(result), disposition);
