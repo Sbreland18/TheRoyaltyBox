@@ -29,8 +29,8 @@
 // Options, CREDITS' Right neighbour becomes the new row and the new row's Right neighbour is
 // PLAYER STATS (the line wraps as before). sub_820C50B8 is hooked: for a row with action 20 on
 // those screens it opens PC Settings and returns 1 (handled), as the game's own actions do.
-// The pause menu also gets an ACHIEVEMENTS row (CLAUDE.md §0.2.5; always, PcSettingsInOptions or
-// not), a copy of OPTIONS with the action id 21 put before PC SETTINGS: RESUME / OPTIONS /
+// The pause menu also gets an ACHIEVEMENTS row (CLAUDE.md §0.2.5; graphics.ini
+// AchievementsInPauseMenu, whatever PcSettingsInOptions says), a copy of OPTIONS with the action id 21 put before PC SETTINGS: RESUME / OPTIONS /
 // ACHIEVEMENTS / PC SETTINGS / MAIN MENU. The same hook opens the achievement list for it
 // (runtime/kernel/achievement_list.h, as XamShowAchievementsUI does) and returns 1; closing the
 // list (F4, Escape, B, right click) leaves the cursor on the row.
@@ -118,6 +118,11 @@ namespace
         return enabled;
     }
 
+    bool AchievementsWanted(const uint8_t* base)
+    {
+        return Port::Config::Get().achievements_in_pause_menu && CodeMatches(base);
+    }
+
     // `text` in guest memory, made once per text.
     uint32_t Text(uint8_t* base, const char* text, uint32_t& at)
     {
@@ -165,7 +170,7 @@ namespace PbrMenuRows
         if (id != kOptionsScreen && id != kPauseScreen)
             return;
         const bool pc_settings = Enabled(base);
-        const bool achievements = id == kPauseScreen && CodeMatches(base);
+        const bool achievements = id == kPauseScreen && AchievementsWanted(base);
         if (!pc_settings && !achievements)
             return;
         const uint32_t count = Load32(base, screen + 4);
@@ -233,7 +238,7 @@ PPC_FUNC(sub_820C50B8)
         ctx.r3.u64 = 1;
         return;
     }
-    if (action == kAchievementsAction && id == kPauseScreen && CodeMatches(base))
+    if (action == kAchievementsAction && id == kPauseScreen && AchievementsWanted(base))
     {
         const bool shown = Port::AchievementList::OpenForTitle(nullptr);
         LOG_PATCH(INFO, "PC Settings rows: ACHIEVEMENTS selected; %s",
