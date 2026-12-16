@@ -878,7 +878,9 @@ bool Kernel::LoadLaunchDataFile(const char* path)
 {
     std::error_code ec;
     const auto size = std::filesystem::file_size(path, ec);
-    std::FILE* f = ec || size > (1u << 20) ? nullptr : std::fopen(path, "rb");
+    std::FILE* f = nullptr;
+    if (ec || size > (1u << 20) || fopen_s(&f, path, "rb") != 0)
+        f = nullptr;
     if (f == nullptr)
     {
         LOG_KERNEL(ERROR, "--launch-data %s: cannot be read", path);
@@ -1057,7 +1059,9 @@ namespace
                 const std::filesystem::path file =
                     std::filesystem::temp_directory_path(ec) /
                     ("bk_launch_" + std::to_string(uint64_t(std::chrono::steady_clock::now().time_since_epoch().count())) + ".bin");
-                std::FILE* f = std::fopen(file.string().c_str(), "wb");
+                std::FILE* f = nullptr;
+                if (fopen_s(&f, file.string().c_str(), "wb") != 0)
+                    f = nullptr;
                 const bool ok = f != nullptr && std::fwrite(g_launch_data.data(), 1, g_launch_data.size(), f) == g_launch_data.size();
                 if (f != nullptr)
                     std::fclose(f);
