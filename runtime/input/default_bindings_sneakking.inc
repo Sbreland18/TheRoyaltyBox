@@ -65,4 +65,7 @@ MenuMouse = on
 # Button prompts in the menus and on screen: auto (the symbols of the gamepad last used:
 # PlayStation for a DualShock 4 or DualSense, Xbox for others), xbox or playstation.
 ButtonPrompts = auto
+# RT (sneak in Free Play, run in Challenge): hold (the game's own: held while RT is held) or
+# toggle (a press keeps it until RT or Start is pressed again).
+SneakMode = hold
 )BKBINDINGS"

@@ -150,6 +150,7 @@ bool HostInput::Init(SDL_Window* window, const std::string& bindings_path)
     m_bindings_path = bindings_path;
     m_bindings = LoadBindings(bindings_path);
     Kernel::SetSprintToggle(m_bindings.sprint_toggle);
+    Kernel::SetSneakToggle(m_bindings.sneak_toggle);
     Port::MenuMouse::SetEnabled(m_bindings.menu_mouse);
     m_owned = m_bindings;
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
@@ -1083,6 +1084,7 @@ void HostInput::ApplyBindings(Bindings bindings)
         std::lock_guard lock(m_mutex);
         m_bindings = std::move(bindings);
         Kernel::SetSprintToggle(m_bindings.sprint_toggle);
+        Kernel::SetSneakToggle(m_bindings.sneak_toggle);
         if (!m_bindings.gyro_aim)
             m_gyro_yaw = m_gyro_pitch = 0;
     }
@@ -1125,6 +1127,8 @@ namespace
             return b.prompts == Bindings::Prompts::Auto ? "auto" : b.prompts == Bindings::Prompts::Xbox ? "xbox" : "playstation";
         else if (_stricmp(name, "SprintMode") == 0)
             return b.sprint_toggle ? "toggle" : "hold";
+        else if (_stricmp(name, "SneakMode") == 0)
+            return b.sneak_toggle ? "toggle" : "hold";
         else if (_stricmp(name, "MouseAim") == 0)
             return b.mouse_aim_direct ? "direct" : "stick";
         else

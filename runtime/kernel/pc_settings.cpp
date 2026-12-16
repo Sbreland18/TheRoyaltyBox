@@ -297,6 +297,9 @@ namespace
                                 {"2", "2"}, {"2.5", "2.5"}, {"3", "3"}, {"4", "4"}},
                                "How far the camera turns per mouse count."},
                               {"Invert look", "InvertY", Store::Owned, kOnOff, "Mouse up looks down."},
+                              {"Sneak (RT)", "SneakMode", Store::Owned, {{"Hold", "hold"}, {"Toggle", "toggle"}},
+                               "Hold: sneak (Free Play) or run (Challenge) while RT is held. Toggle: a press keeps it "
+                               "until RT or Start is pressed again."},
                               {"Gyro aim", "GyroAim", Store::Owned, kOnOff,
                                "Turn the camera by turning a controller with a gyroscope (DualSense, Steam Deck)."},
                               {"Gyro sensitivity", "GyroSensitivity", Store::Owned,
@@ -345,6 +348,8 @@ namespace
     // renderer, SetCapsReason), or a parent setting that is off.
     std::string Unavailable(const RowDef& row)
     {
+        if (std::string(row.key) == "SneakMode" && std::string(BK_GAME_ID) != "sneakking")
+            return "Sneak King only: this game has no sneak.";
         if (row.store != Store::Graphics)
             return "";
         if (g_caps_reason)

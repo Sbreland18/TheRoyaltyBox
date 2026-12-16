@@ -48,6 +48,10 @@ struct Bindings
     // while LB is held. Toggle: a press keeps it held while the player moves (Kernel::
     // SetSprintToggle, kernel_input.cpp).
     bool sprint_toggle = false;
+    // Sneak King's RT (sneak in Free Play, run in Challenge; SneakMode = hold, the default, or
+    // toggle): the game sneaks while RT is held. Toggle: a press keeps RT held until the next
+    // press or Start (Kernel::SetSneakToggle, kernel_input.cpp).
+    bool sneak_toggle = false;
     // Controller prompts (ButtonPrompts): Auto follows the gamepad last used (a DualShock 4 or
     // DualSense shows the PlayStation symbols, any other the Xbox letters; the keyboard and
     // mouse change nothing); Xbox or PlayStation always shows that set.

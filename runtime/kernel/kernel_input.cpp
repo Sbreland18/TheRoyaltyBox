@@ -502,6 +502,43 @@ namespace
             pad.buttons &= uint16_t(~kLeftShoulder);
     }
 
+    // Toggle sneak (Kernel::SetSneakToggle). Sneak King sneaks (Free Play) or runs (Challenge)
+    // while RT is held. With the toggle on, a press of RT holds it for the title until RT is
+    // pressed again (that press is not sent until RT is let go) or Start is pressed (a pause).
+    std::atomic<bool> g_sneak_toggle{false};
+    struct SneakLatch
+    {
+        bool latched = false, raw_was = false, swallow = false;
+    } g_sneak;
+    constexpr uint16_t kStart = 0x0010;
+    constexpr uint8_t kTriggerPressed = 30; // XINPUT_GAMEPAD_TRIGGER_THRESHOLD
+
+    void ApplySneakToggle(Kernel::PadState& pad)
+    {
+        SneakLatch& s = g_sneak;
+        const bool raw = pad.right_trigger > kTriggerPressed;
+        const bool pressed = raw && !s.raw_was;
+        s.raw_was = raw;
+        if (!g_sneak_toggle.load(std::memory_order_relaxed))
+        {
+            s.latched = s.swallow = false;
+            return;
+        }
+        if (s.latched && (pressed || (pad.buttons & kStart) != 0))
+        {
+            s.latched = false;
+            s.swallow = pressed;
+        }
+        else if (!s.latched && pressed && !s.swallow)
+            s.latched = true;
+        if (s.swallow && !raw)
+            s.swallow = false;
+        if (s.latched)
+            pad.right_trigger = 255;
+        else if (s.swallow)
+            pad.right_trigger = 0;
+    }
+
     // The pad of `user` (0-3) as the title sees it: the provider's, plus the script on user 0;
     // on users 1-3 the script's own pad where no real device is (the top of the file).
     // False if no device is connected for the user.
@@ -557,6 +594,7 @@ namespace
         }
         // After recording, so a recording holds the pad as it was and replays toggle the same.
         ApplySprintToggle(pad, now);
+        ApplySneakToggle(pad);
         return true;
     }
 
@@ -734,4 +772,10 @@ void Kernel::SetSprintToggle(bool on)
 {
     if (g_sprint_toggle.exchange(on) != on)
         LOG_KERNEL(INFO, "Sprint: %s (bindings.ini SprintMode)", on ? "toggle (a press of LB keeps it while moving)" : "hold");
+}
+
+void Kernel::SetSneakToggle(bool on)
+{
+    if (g_sneak_toggle.exchange(on) != on)
+        LOG_KERNEL(INFO, "Sneak: %s (bindings.ini SneakMode)", on ? "toggle (a press of RT keeps it until RT or Start)" : "hold");
 }
