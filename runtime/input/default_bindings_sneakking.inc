@@ -6,20 +6,22 @@ R"BKBINDINGS(# Sneak King keyboard and mouse bindings (user 0). Edit and restart
 
 # Gamepad buttons, with what each does in Sneak King (the game's manual)
 # A: surprise, flourish, accept. Y: hide / unhide, special action. RT: sneak (Free Play), run
-# (Challenge Mode). LB: first-person view. RB: camera zoom level. Start: pause menu.
+# (Challenge Mode). L button: first-person view. R button: camera zoom level. Start: pause
+# menu. The manual's L and R buttons are the stick clicks: in the game, clicking the left stick
+# looks through the King's eyes (again: back) and clicking the right stick changes the zoom.
 A = Space, Return, Mouse Left
 Y = E, Mouse Right
 RightTrigger = Left Shift
-LB = V
-RB = Z, Mouse Middle
+LeftStickClick = V
+RightStickClick = Z, Mouse Middle
 Start = Escape
 # Not in the manual's list: bound so every button can be reached (B also goes back in menus).
 B = Backspace
 X = R
 Back = Tab
 LeftTrigger = C
-LeftStickClick =
-RightStickClick =
+LB = Q
+RB = F
 # The D-pad also moves the King, and moves through the menus.
 DpadUp = Up
 DpadDown = Down
