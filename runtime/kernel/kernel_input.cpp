@@ -1,6 +1,7 @@
 // xam controller input. Pads, keystrokes and vibration come from the installed input provider
 // (input_provider.h; the windowed runner's SDL3 input, runtime/input); without one (headless
-// runner) every pad reads as connected and idle. The debug input script is added to user 0.
+// runner) every pad reads as connected and idle. The debug input script is added to user 0, or
+// to the player a press names (below).
 //
 // Argument handling as Xenia's xam_input.cc: a flags low byte without XINPUT_FLAG_GAMEPAD (1)
 // asks for another device type (not connected); user 0xFF or flag 1 << 30 means any user,
@@ -13,7 +14,11 @@
 // (LT, RT: held fully, 255). Scripted mouse motion (--mouse DX,DY@s[:over_s], in mouse counts)
 // joins the direct-aim look delta (TakeLookDelta) as a mouse at sensitivity 1 would: 0.066
 // degrees a count, spread evenly over `over_s` seconds (all at once without it), so a test can
-// check the camera turns by a known angle.
+// check the camera turns by a known angle. A press may name a player ("2:START@30": player 2,
+// user 1; default player 1). Players 2-4 get a scripted pad of their own, connected for the
+// whole run only while no real device is on that user: a real pad there is never changed and
+// the presses for it are dropped (logged). That is how a test starts split-screen without a
+// second controller.
 //
 // Input recording (--record-input FILE): a text file, one line per change of user 0's pad as the
 // title reads it (the provider's pad plus the script), and one per direct-aim look turn:
@@ -116,6 +121,7 @@ namespace
     struct Press
     {
         std::string spec;
+        uint32_t user = 0; // 0-3 (player 1-4)
         uint16_t buttons = 0;
         bool trigger_set[2] = {};
         int16_t axes[4] = {};
@@ -164,15 +170,17 @@ namespace
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
     }
 
-    // Buttons held by the script now (logs each press and release once), and into `pad`, if
-    // given, the sticks it pushes now.
-    uint16_t ScriptedButtons(Kernel::PadState* pad = nullptr)
+    // Buttons the script holds now on `user` (logs each press and release once), and into
+    // `pad`, if given, the sticks it pushes now.
+    uint16_t ScriptedButtons(uint32_t user, Kernel::PadState* pad = nullptr)
     {
         std::lock_guard lock(g_mutex);
         const double now = Seconds();
         uint16_t buttons = 0;
         for (Press& p : g_script)
         {
+            if (p.user != user)
+                continue;
             if (now >= p.start_s && now < p.end_s)
             {
                 buttons |= p.buttons;
@@ -189,7 +197,7 @@ namespace
                 }
                 if (!p.logged_down)
                 {
-                    LOG_KERNEL(INFO, "INPUT SCRIPT: press %s at %.2f s (user 0)", p.spec.c_str(), now);
+                    LOG_KERNEL(INFO, "INPUT SCRIPT: press %s at %.2f s (user %u)", p.spec.c_str(), now, p.user);
                     p.logged_down = true;
                 }
             }
@@ -200,6 +208,16 @@ namespace
             }
         }
         return buttons;
+    }
+
+    // The script has presses for `user`.
+    bool ScriptUses(uint32_t user)
+    {
+        std::lock_guard lock(g_mutex);
+        for (const Press& p : g_script)
+            if (p.user == user)
+                return true;
+        return false;
     }
 }
 
@@ -319,6 +337,11 @@ namespace Kernel
     {
         Press p;
         p.spec = spec;
+        if (spec[0] >= '1' && spec[0] <= '4' && spec[1] == ':') // a player number
+        {
+            p.user = uint32_t(spec[0] - '1');
+            spec += 2;
+        }
         const char* at = strchr(spec, '@');
         if (at == nullptr)
         {
@@ -354,8 +377,8 @@ namespace Kernel
         p.start_s = strtod(at + 1, &end);
         const double hold = *end == ':' ? strtod(end + 1, nullptr) : 0.2;
         p.end_s = p.start_s + (hold > 0 ? hold : 0.2);
-        LOG_KERNEL(INFO, "INPUT SCRIPT: %s -> buttons %04X from %.2f s to %.2f s (debug aid, user 0)", spec, p.buttons, p.start_s,
-                   p.end_s);
+        LOG_KERNEL(INFO, "INPUT SCRIPT: %s -> buttons %04X from %.2f s to %.2f s (debug aid, user %u)", p.spec.c_str(), p.buttons,
+                   p.start_s, p.end_s, p.user);
         std::lock_guard lock(g_mutex);
         g_script.push_back(p);
         return true;
@@ -479,17 +502,31 @@ namespace
             pad.buttons &= uint16_t(~kLeftShoulder);
     }
 
-    // The pad of `user` (0-3) as the title sees it: the provider's, plus the script on user 0.
+    // The pad of `user` (0-3) as the title sees it: the provider's, plus the script on user 0;
+    // on users 1-3 the script's own pad where no real device is (the top of the file).
     // False if no device is connected for the user.
     bool ReadPad(uint32_t user, Kernel::PadState& pad)
     {
         pad = {};
         Kernel::InputProvider* provider = g_provider.load();
+        if (user != 0)
+        {
+            if (provider == nullptr || provider->GetPad(user, pad))
+            {
+                static std::atomic<bool> warned[4] = {};
+                if (ScriptUses(user) && !warned[user].exchange(true))
+                    LOG_KERNEL(WARN, "INPUT SCRIPT: user %u has a device; its scripted presses are dropped", user);
+                return true;
+            }
+            if (!ScriptUses(user))
+                return false;
+            pad = {};
+            pad.buttons = ScriptedButtons(user, &pad);
+            return true;
+        }
         if (provider != nullptr && !provider->GetPad(user, pad))
             return false;
-        if (user != 0)
-            return true;
-        pad.buttons |= ScriptedButtons(&pad);
+        pad.buttons |= ScriptedButtons(0, &pad);
         std::lock_guard lock(g_mutex);
         const double now = Seconds();
         if (g_replay)
@@ -651,16 +688,25 @@ PPC_FUNC(__imp__XamInputGetKeystrokeEx)
         GuestMemory::Write32(user_ptr, user);
         ctx.r3.u64 = ERROR_SUCCESS;
     };
-    // Scripted presses (user 0) first.
-    if (any || requested == 0)
+    // Scripted presses first: user 0's, and those of a player whose scripted pad is in use
+    // (no real device on that user; ReadPad).
     {
-        ScriptedButtons(); // logs presses and releases
+        bool scripted[4] = {true, false, false, false};
+        Kernel::InputProvider* provider = g_provider.load();
+        for (uint32_t u = 1; u < 4; u++)
+        {
+            Kernel::PadState unused;
+            scripted[u] = ScriptUses(u) && provider != nullptr && !provider->GetPad(u, unused);
+        }
+        for (uint32_t u = 0; u < 4; u++)
+            if (scripted[u])
+                ScriptedButtons(u); // logs presses and releases
         std::lock_guard lock(g_mutex);
         const double now = Seconds();
         for (Press& p : g_script)
             for (const auto& b : kButtons)
             {
-                if ((p.buttons & b.bit) == 0)
+                if (!scripted[p.user] || !(any || requested == p.user) || (p.buttons & b.bit) == 0)
                     continue;
                 uint16_t key_flags = 0;
                 if (now >= p.start_s && (p.keys_down & b.bit) == 0)
@@ -669,8 +715,8 @@ PPC_FUNC(__imp__XamInputGetKeystrokeEx)
                     key_flags = 2, p.keys_up |= b.bit;
                 if (key_flags == 0)
                     continue;
-                LOG_KERNEL(INFO, "INPUT SCRIPT: keystroke %s %s", b.name, key_flags == 1 ? "down" : "up");
-                write(b.virtual_key, key_flags, 0);
+                LOG_KERNEL(INFO, "INPUT SCRIPT: keystroke %s %s (user %u)", b.name, key_flags == 1 ? "down" : "up", p.user);
+                write(b.virtual_key, key_flags, uint8_t(p.user));
                 return;
             }
     }
