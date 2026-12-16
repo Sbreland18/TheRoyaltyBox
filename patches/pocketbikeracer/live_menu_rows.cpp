@@ -63,6 +63,7 @@
 // Hash gate: the instruction words above are compared first; on any difference nothing changes
 // and a LOG_PATCH warning is written.
 #include "log.h"
+#include "menu_rows.h"
 #include "port_config.h"
 
 #include <ppc_recomp_shared.h>
@@ -224,4 +225,6 @@ PPC_FUNC(sub_820CA100)
     __imp__sub_820CA100(ctx, base);
     if (outer && Load32(base, screen) == kMainMenuScreen && Enabled(base))
         HideRows(base, screen, rows);
+    if (outer)
+        PbrMenuRows::AddPcSettingsRow(base, screen, rows);
 }
