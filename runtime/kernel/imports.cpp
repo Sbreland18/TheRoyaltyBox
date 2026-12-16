@@ -94,7 +94,6 @@ namespace
         {"XamShowFriendsUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowGameInviteUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowGamerCardUIForXUID", X_ERROR_FUNCTION_FAILED},
-        {"XamShowKeyboardUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowMarketplaceUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowMessageBoxUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowMessageBoxUIEx", X_ERROR_FUNCTION_FAILED},
@@ -103,7 +102,6 @@ namespace
         {"XamShowPlayerReviewUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowPlayersUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowQuickChatUI", X_ERROR_FUNCTION_FAILED},
-        {"XamShowSigninUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowSigninUIp", X_ERROR_FUNCTION_FAILED},
         {"XamShowVoiceMailUI", X_ERROR_FUNCTION_FAILED},
         // XAM user / content / tiles with handle or buffer outputs.

@@ -183,6 +183,51 @@ PPC_FUNC(__imp__XamUserGetName)
     ctx.r3.u64 = Xam::X_E_SUCCESS;
 }
 
+// XamShowKeyboardUI(user, flags, const char16* default_text, title, description, char16* buffer,
+//                   buffer_length, overlapped) -> X_ERROR_IO_PENDING (overlapped) or X_ERROR_SUCCESS.
+// There is no on-screen keyboard: as Xenia without a UI (xam_ui.cc, headless), the text is the
+// default text, completed at once. A title that gives none gets the profile's name, so that
+// what it names this way is never empty. Big Bumpin's CharacterTool asks here for the name of
+// a saved character (default text null); with the earlier failure (X_ERROR_FUNCTION_FAILED) it
+// went on to call a null callback (bctrl at 0x821378AC) after saving.
+PPC_FUNC(__imp__XamShowKeyboardUI)
+{
+    (void)base;
+    IMPORT_ENTER(XamShowKeyboardUI);
+    const uint32_t default_text = ctx.r5.u32, buffer = ctx.r8.u32, length = ctx.r9.u32, overlapped = ctx.r10.u32;
+    if (buffer == 0 || length == 0)
+    {
+        ctx.r3.u64 = Xam::X_ERROR_INVALID_PARAMETER;
+        return;
+    }
+    std::u16string text;
+    if (default_text != 0)
+        for (uint32_t i = 0; i < 256; i++)
+        {
+            const uint16_t c = GuestMemory::Read16(default_text + 2 * i);
+            if (c == 0)
+                break;
+            text.push_back(char16_t(c));
+        }
+    const bool from_profile = text.empty();
+    if (from_profile)
+        for (const char* p = kName; *p != 0; p++)
+            text.push_back(char16_t(static_cast<unsigned char>(*p)));
+    const uint32_t n = std::min<uint32_t>(uint32_t(text.size()), length - 1);
+    for (uint32_t i = 0; i < n; i++)
+        GuestMemory::Write16(buffer + 2 * i, uint16_t(text[i]));
+    GuestMemory::Write16(buffer + 2 * n, 0);
+    LOG_KERNEL(INFO, "XamShowKeyboardUI(user %u, flags %08X): no keyboard; %u characters of the %s (lr=%08X)", ctx.r3.u32,
+               ctx.r4.u32, n, from_profile ? "profile name" : "default text", uint32_t(ctx.lr));
+    if (overlapped != 0)
+    {
+        Xam::CompleteOverlappedImmediate(overlapped, Xam::X_ERROR_SUCCESS);
+        ctx.r3.u64 = Xam::X_ERROR_IO_PENDING;
+        return;
+    }
+    ctx.r3.u64 = Xam::X_ERROR_SUCCESS;
+}
+
 // XamUserCheckPrivilege(user, mask, u32* result): no privileges (Xenia's answer; no Live).
 PPC_FUNC(__imp__XamUserCheckPrivilege)
 {
