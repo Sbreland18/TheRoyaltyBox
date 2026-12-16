@@ -752,7 +752,7 @@ if(BK_GAME_CODE)
     add_library(${BK_T}Patches OBJECT ${BK_PATCH_SOURCES})
     target_link_libraries(${BK_T}Patches PRIVATE ${BK_T}Kernel)
     if(WIN32)
-        target_link_libraries(${BK_T}Patches PRIVATE winmm) # timeBeginPeriod (frame_rate.cpp)
+        target_link_libraries(${BK_T}Patches PRIVATE winmm) # timeBeginPeriod (blitzware_common/frame_pacing.cpp)
     endif()
 
     add_executable(${BK_GAME_NAME}Recomp game_main.cpp)

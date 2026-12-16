@@ -34,11 +34,12 @@ namespace Port
         std::atomic<bool> g_hdr_calibrating{false};
         std::atomic<int> g_prompt_set{0};
 
-        constexpr char kDefaultFile[] = R"(# Condemned 2 PC port graphics and frame-rate options. Edit and restart the game, or change them
+        constexpr char kDefaultFile[] = R"(# )" BK_GAME_TITLE R"( PC port graphics and frame-rate options. Edit and restart the game, or change them
 # in the game: Options > PC Settings (saved here).
 
-# on: the game presents each frame as soon as it is drawn, instead of at the display's 60 Hz
-# vertical blank (the Xbox 360's pacing). The game's clock follows real time either way.
+# on: the game draws and presents frames as fast as it can (or up to FrameRateLimit) instead of
+# at its Xbox 360 pacing (30 fps in Big Bumpin' and Sneak King, the display's 60 Hz vertical
+# blank in Pocketbike Racer). The games step by measured time, so they play at the same speed.
 UnlockFrameRate = on
 
 # Frame-rate cap with UnlockFrameRate = on (0 = none).
@@ -707,8 +708,8 @@ Preset = custom
         if (g_focused.exchange(focused) != focused)
             LOG_PATCH(INFO, "Window %s", focused ? "focused" : "unfocused");
         // PauseOnFocusLoss: stop the game's clocks and hold its frames (game_pause.h,
-        // patches/frame_rate.cpp) until the window is back; off: run on, capped at
-        // BackgroundFrameRate by the frame limiter.
+        // patches/blitzware_common/frame_pacing.h) until the window is back; off: run on, capped at
+        // BackgroundFrameRate by the frame pacing there.
         Kernel::SetGamePaused(!WindowFocused() && Config::Get().pause_on_focus_loss);
     }
 

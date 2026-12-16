@@ -1,6 +1,6 @@
 #pragma once
 // Pause on focus loss (Phase 4, graphics.ini PauseOnFocusLoss): while paused, the title's main
-// loop is held in its frame limiter (patches/frame_rate.cpp), the audio render driver stops
+// loop is held where it presents (patches/blitzware_common/frame_pacing.h), the audio render driver stops
 // asking the title for frames (kernel_audio.cpp), and the clocks the title measures time with
 // stand still. On resume they continue from where they stopped, so no frame sees the paused
 // time as elapsed (no physics jump, no skipped dialogue or timers).

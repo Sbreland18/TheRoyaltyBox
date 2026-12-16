@@ -10,9 +10,9 @@ namespace Port
 {
     struct Config
     {
-        // Frame rate (patches/frame_rate.cpp). unlock_fps: the title flips every frame as soon
-        // as it is drawn (presentation interval 0 instead of 1, the 60 Hz vblank); fps_limit
-        // paces the flips on the host clock (0 = no cap).
+        // Frame rate (patches/<game>/frame_rate.cpp, patches/blitzware_common/frame_pacing.h).
+        // unlock_fps: the title's own limits are lifted (Big Bumpin' and Sneak King's 30 fps engine
+        // clock cap, the vertical-blank presentation interval); fps_limit caps the frames on the host clock (0 = no cap).
         bool unlock_fps = true; // on by default: the owner's decision (docs/phase4-modernization.md)
         float fps_limit = 0.0f;
         // Host swap chain: wait for the display's vertical blank. Off presents immediately
