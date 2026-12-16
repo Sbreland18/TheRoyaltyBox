@@ -393,7 +393,14 @@ private:
     void RequestResolveWriteback(ResolvedTexture& rt, uint32_t base, uint32_t pitch, uint32_t height, uint32_t endian, bool one_off);
     void WriteResolve(const ResolveWriteback& w, const std::vector<uint8_t>& rgba);
     void WriteBackResolves();
-    std::map<std::string, std::unique_ptr<Rhi::Pipeline>> m_pipelines;    // by pipeline description
+    // The pipeline key's bytes hashed with XXH3 (std::hash<std::string> walks them a byte at a
+    // time, slower than the std::map this replaced in Big Bumpin's arena).
+    struct KeyBytesHash
+    {
+        size_t operator()(const std::string& key) const; // command_processor_draw.cpp
+    };
+    std::unordered_map<std::string, std::unique_ptr<Rhi::Pipeline>, KeyBytesHash> m_pipelines; // by pipeline description
+    std::string m_pipeline_key; // RenderDraw's key, kept so that its storage is reused draw to draw
     std::unique_ptr<Rhi::Pipeline> m_depth_pack;                          // depth resolve packing pass
     std::unique_ptr<Rhi::Texture> m_stencil_copy;                         // its stencil (R8_UNORM, CopyStencil)
     bool m_depth_pack_failed = false;

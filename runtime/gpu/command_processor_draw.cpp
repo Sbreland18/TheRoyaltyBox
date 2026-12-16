@@ -27,9 +27,16 @@
 #include <filesystem>
 #include <fstream>
 #include <numeric>
+#include <optional>
 
 #define XXH_INLINE_ALL
 #include <xxhash.h>
+
+#ifdef _WIN32
+// kernel32 (DrawMarkersWanted); declared here rather than through windows.h, whose ERROR macro
+// would clash with LOG_GPU(ERROR, ...).
+extern "C" __declspec(dllimport) void* __stdcall GetModuleHandleW(const wchar_t* name);
+#endif
 
 namespace
 {
@@ -226,6 +233,25 @@ namespace
     {
         key.append(reinterpret_cast<const char*>(&value), sizeof(value));
     }
+
+    // Per-draw debug markers are recorded while a graphics capture or profiling tool is in the
+    // process (PIX's GPU capturer, RenderDoc, Nsight Graphics): checked once, at the first draw.
+    bool DrawMarkersWanted()
+    {
+#ifdef _WIN32
+        static const bool wanted = GetModuleHandleW(L"WinPixGpuCapturer.dll") != nullptr ||
+                                   GetModuleHandleW(L"renderdoc.dll") != nullptr ||
+                                   GetModuleHandleW(L"Nvda.Graphics.Interception.dll") != nullptr;
+        return wanted;
+#else
+        return false;
+#endif
+    }
+}
+
+size_t CommandProcessor::KeyBytesHash::operator()(const std::string& key) const
+{
+    return size_t(XXH3_64bits(key.data(), key.size()));
 }
 
 void CommandProcessor::LogOnce(const char* format, ...)
@@ -1029,7 +1055,8 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
         }
     }
 
-    std::string key;
+    std::string& key = m_pipeline_key;
+    key.clear();
     Append(key, desc.vertex_shader);
     Append(key, desc.pixel_shader);
     for (const auto& e : desc.elements)
@@ -1082,9 +1109,9 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     for (uint32_t i = 0; i < 32; i++)
         shared[80 + i] = R(0x4908 + i); // SHADER_CONSTANT_LOOP_00 + i
     bool reads_resolved = false; // a resolve target is sampled (post-processing, element_masks.h)
-    std::vector<uint32_t> fetches = vs.translation.texture_fetches;
-    fetches.insert(fetches.end(), ps.translation.texture_fetches.begin(), ps.translation.texture_fetches.end());
-    for (uint32_t n : fetches)
+    // The vertex shader's texture fetches, then the pixel shader's (no copy into one list).
+    for (const std::vector<uint32_t>* list : {&vs.translation.texture_fetches, &ps.translation.texture_fetches})
+        for (uint32_t n : *list)
     {
         if (n >= 16)
         {
@@ -1221,10 +1248,17 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
         m_tile_x.push_back(-window_x);
     const std::vector<int32_t> tile_shifts = TileClearShifts(prim, desc, br);
 
-    char name[96];
-    snprintf(name, sizeof(name), "Draw %u: prim %u, %u vertices, VS %04llX PS %04llX", m_draw_in_frame, prim, g.count,
-             static_cast<unsigned long long>(m_vs >> 48), static_cast<unsigned long long>(m_ps >> 48));
-    Rhi::ScopedMarker marker(*m_device, name);
+    // A debug marker per draw, only while a capture tool is loaded (DrawMarkersWanted) or the
+    // frame is traced: nothing else reads them, and naming and recording one per draw is work
+    // on the GPU thread at every draw (7,700 a frame at Pocketbike Racer's full grid).
+    std::optional<Rhi::ScopedMarker> marker;
+    if (DrawMarkersWanted() || Tracing())
+    {
+        char name[96];
+        snprintf(name, sizeof(name), "Draw %u: prim %u, %u vertices, VS %04llX PS %04llX", m_draw_in_frame, prim, g.count,
+                 static_cast<unsigned long long>(m_vs >> 48), static_cast<unsigned long long>(m_ps >> 48));
+        marker.emplace(*m_device, name);
+    }
     const Rhi::Rect scissor = scaled ? ScaleRect({left, top, right, bottom}) : Rhi::Rect{left, top, right, bottom};
     // Soft shadows: the light's draws are noted (and drawn as usual); any other draw that
     // writes colour first weighs them by the light's visibility (FlushShadowLight).

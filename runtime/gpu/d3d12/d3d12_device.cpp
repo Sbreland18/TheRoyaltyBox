@@ -56,7 +56,8 @@ namespace
     // HDR10 back buffer's 2 bits), the colour encoded as the back buffer's.
     constexpr Rhi::Format kFrameGenUiFormat = Rhi::Format::R16G16B16A16_FLOAT;
     constexpr DXGI_FORMAT kFrameGenUiDxgiFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    constexpr uint64_t kUploadRingSize = 64ull << 20;   // per frame in flight
+    constexpr uint64_t kUploadRingSize = 64ull << 20;   // per frame in flight, at first
+    constexpr uint64_t kUploadRingMax = 512ull << 20;   // the most a frame slot's ring grows to
     constexpr uint32_t kDepthStencilViewCount = 64;
     constexpr uint32_t kShaderViewCount = 65536;        // bindless texture views
     constexpr uint32_t kOverlayViewCount = 16;          // the heap's last views: Dear ImGui's textures
@@ -4027,6 +4028,8 @@ namespace
             uint8_t* upload_cpu = nullptr;
             D3D12_GPU_VIRTUAL_ADDRESS upload_gpu = 0;
             uint64_t upload_used = 0;
+            uint64_t upload_size = kUploadRingSize; // grown when a frame needs more (EnsureOpen)
+            uint64_t overflow_bytes = 0;            // allocated beyond the ring by the slot's last frame
             uint64_t fence_value = 0;
             std::vector<ComPtr<ID3D12Resource>> overflow; // upload buffers beyond the ring
             bool timed = false; // its start and end timestamps were resolved (GpuFrameMs)
@@ -4307,6 +4310,28 @@ namespace
                 return false;
             if (m_timestamps != nullptr)
                 m_list->EndQuery(m_timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, m_frame_slot * 2);
+            // The slot's last frame went past its ring (each further upload then took a buffer of
+            // its own, a committed resource per draw: Pocketbike Racer's full grid uploads about
+            // 66 MB of constants a frame). Its GPU work is done (the fence above), so the ring is
+            // made large enough now, up to kUploadRingMax.
+            if (f.overflow_bytes != 0 && f.upload_size < kUploadRingMax)
+            {
+                uint64_t size = f.upload_size;
+                while (size < f.upload_size + f.overflow_bytes && size < kUploadRingMax)
+                    size *= 2;
+                const uint64_t was = f.upload_size;
+                f.upload_size = size;
+                if (CreateUploadRing(f))
+                    LOG_GPU(INFO, "D3D12: frame upload ring %u grown from %llu MB to %llu MB (the frame needed %llu MB)", m_frame_slot,
+                            static_cast<unsigned long long>(was >> 20), static_cast<unsigned long long>(size >> 20),
+                            static_cast<unsigned long long>((was + f.overflow_bytes) >> 20));
+                else
+                {
+                    f.upload_size = was;
+                    CreateUploadRing(f);
+                }
+            }
+            f.overflow_bytes = 0;
             f.upload_used = 0;
             f.overflow.clear();
             m_fixed_views_used = 0;
@@ -4325,12 +4350,13 @@ namespace
         {
             Frame& f = m_frames[m_frame_slot];
             const uint64_t offset = (f.upload_used + alignment - 1) & ~(alignment - 1);
-            if (offset + size > kUploadRingSize)
+            if (offset + size > f.upload_size)
             {
+                f.overflow_bytes += size;
                 // Ring full: a dedicated upload buffer that lives until this frame slot is reused.
                 if (!m_ring_full_logged)
                     LOG_GPU(INFO, "D3D12: frame upload ring (%llu MB) full; using extra upload buffers this frame",
-                            static_cast<unsigned long long>(kUploadRingSize >> 20));
+                            static_cast<unsigned long long>(f.upload_size >> 20));
                 m_ring_full_logged = true;
                 D3D12_HEAP_PROPERTIES heap{};
                 heap.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -4363,7 +4389,7 @@ namespace
             heap.Type = D3D12_HEAP_TYPE_UPLOAD;
             D3D12_RESOURCE_DESC rd{};
             rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            rd.Width = kUploadRingSize;
+            rd.Width = f.upload_size;
             rd.Height = 1;
             rd.DepthOrArraySize = 1;
             rd.MipLevels = 1;
