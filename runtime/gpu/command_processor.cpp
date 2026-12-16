@@ -512,6 +512,7 @@ void CommandProcessor::SetSwapFrontBuffer(uint32_t physical)
 void CommandProcessor::EndFrame(uint64_t swap_index)
 {
     FlushShadowLight();
+    WriteBackResolves(); // reads of earlier frames' small resolves that have arrived
     // Element masks (element_masks.h), before the scene buffers' frame ends (their copy of the
     // motion target, with the arms flags, is this frame's until then).
     Rhi::Texture* mask_view = nullptr;

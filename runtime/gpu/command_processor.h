@@ -258,6 +258,8 @@ private:
     // it is dynamic and fully hashed every frame. A change the samples miss shows at most
     // kFullCheckFrames late.
     static constexpr uint64_t kFullCheckFrames = 30;
+    static constexpr uint32_t kWritebackMaxSize = 512;   // resolves up to 512x512 are written to guest memory
+    static constexpr size_t kWritebackMaxPending = 8;     // reads in flight
     static uint64_t SampledHash(const uint8_t* data, size_t bytes, size_t runs = 64);
     struct GuestTexture
     {
@@ -373,6 +375,17 @@ private:
     std::unordered_map<uint32_t, MaterialOverrides::Material> m_texture_materials;
     std::unordered_map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>, GuestBuffer, KeyHash> m_guest_buffers; // kind, phys, size/count, flags, layout
     std::map<uint32_t, ResolvedTexture> m_resolved;                       // by physical base
+    // Small colour resolves read back and written to guest memory (WriteBackResolves): the CPU
+    // reads some, e.g. the CharacterTool's JPEG thumbnail of the character.
+    struct ResolveWriteback
+    {
+        uint64_t ticket = 0;
+        uint32_t base = 0, pitch = 0, height = 0, endian = 0;
+        bool swap_rb = false;
+    };
+    std::vector<ResolveWriteback> m_writebacks;
+    void RequestResolveWriteback(ResolvedTexture& rt, uint32_t base, uint32_t pitch, uint32_t height, uint32_t endian);
+    void WriteBackResolves();
     std::map<std::string, std::unique_ptr<Rhi::Pipeline>> m_pipelines;    // by pipeline description
     std::unique_ptr<Rhi::Pipeline> m_depth_pack;                          // depth resolve packing pass
     std::unique_ptr<Rhi::Texture> m_stencil_copy;                         // its stencil (R8_UNORM, CopyStencil)

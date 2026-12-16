@@ -1640,6 +1640,65 @@ void CommandProcessor::ExpandPacked16(uint32_t format, std::vector<uint8_t>& tex
     texels = std::move(out);
 }
 
+// Small colour resolves are also written to guest memory, as the GPU does: the title's CPU
+// reads some of them (the CharacterTool encodes its character thumbnail as a JPEG from one,
+// which stayed all zero without this). Larger ones (the scene, post-processing) are only
+// sampled, so they stay on the GPU. The copy is read back without waiting and written a frame
+// or two later (WriteBackResolves, at every swap); one read per destination is in flight.
+void CommandProcessor::RequestResolveWriteback(ResolvedTexture& rt, uint32_t base, uint32_t pitch, uint32_t height, uint32_t endian)
+{
+    for (const ResolveWriteback& w : m_writebacks)
+        if (w.base == base)
+            return; // the read in flight is replaced by the next resolve's
+    if (m_writebacks.size() >= kWritebackMaxPending)
+        return;
+    const uint64_t ticket = m_device->RequestRead(*rt.texture);
+    if (ticket == 0)
+    {
+        LogOnce("Resolve writeback: this device cannot read textures back (the CPU sees no resolves)");
+        return;
+    }
+    m_writebacks.push_back({ticket, base, pitch, height, endian, rt.swap_rb});
+}
+
+void CommandProcessor::WriteBackResolves()
+{
+    std::vector<uint8_t> rgba;
+    for (size_t i = 0; i < m_writebacks.size();)
+    {
+        const ResolveWriteback w = m_writebacks[i];
+        if (!m_device->FetchRead(w.ticket, rgba))
+        {
+            i++;
+            continue;
+        }
+        m_writebacks.erase(m_writebacks.begin() + ptrdiff_t(i));
+        if (rgba.size() < size_t(w.pitch) * w.height * 4)
+            continue;
+        // Tiled 8_8_8_8 (Tiled2D), red and blue exchanged when the copy swaps them (as sampled,
+        // see the resolved-texture fetch), then the destination's endian swap.
+        const uint32_t pitch_aligned = (w.pitch + 31) & ~31u;
+        const uint32_t extent = pitch_aligned * ((w.height + 31) & ~31u) * 4;
+        uint8_t* dst = const_cast<uint8_t*>(PhysicalRange(w.base, extent));
+        if (dst == nullptr)
+        {
+            LogOnce("Resolve writeback: 0x%08X (%ux%u) is not in allocated physical memory", w.base, w.pitch, w.height);
+            continue;
+        }
+        const uint32_t x_or = EndianXor(w.endian);
+        for (uint32_t y = 0; y < w.height; y++)
+            for (uint32_t x = 0; x < w.pitch; x++)
+            {
+                const uint8_t* t = rgba.data() + (size_t(y) * w.pitch + x) * 4;
+                const uint8_t texel[4] = {w.swap_rb ? t[2] : t[0], t[1], w.swap_rb ? t[0] : t[2], t[3]};
+                const uint32_t offset = uint32_t(Tiled2D(int32_t(x), int32_t(y), pitch_aligned, 2));
+                for (uint32_t b = 0; b < 4; b++)
+                    dst[(offset + b) ^ x_or] = texel[b];
+            }
+        LogOnce("Resolve writeback: 0x%08X (%ux%u) written to guest memory", w.base, w.pitch, w.height);
+    }
+}
+
 // Resolve (eDRAM mode copy): the rectangle is the bounding box of the draw's rectangle-list
 // vertices. The destination texel of an eDRAM pixel has the same coordinates (Xenia
 // texture_address.h); D3D9 resolves a tile to its place in the texture by moving the
@@ -1877,6 +1936,8 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
                 PhotoDepthOfField(*rt.texture);
         }
     }
+    if (!depth && !scaled && dest_log2_bpp == 2 && pitch <= kWritebackMaxSize && height <= kWritebackMaxSize)
+        RequestResolveWriteback(rt, base, pitch, height, dest_info & 7);
     if (m_show_draw == 0 && (m_show_resolve == 0 || base == m_show_resolve))
         m_front = rt.texture.get();
     m_frame.resolves++;
