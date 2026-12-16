@@ -756,6 +756,10 @@ if(BK_GAME_CODE)
     endif()
 
     add_executable(${BK_GAME_NAME}Recomp game_main.cpp)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../patches/${BK_GAME}/widescreen.cpp")
+        # The title has widescreen hooks: its back buffer follows AspectRatio (game_main.cpp).
+        target_compile_definitions(${BK_GAME_NAME}Recomp PRIVATE BK_TITLE_WIDESCREEN)
+    endif()
     if(WIN32 AND EXISTS "${PROJECT_SOURCE_DIR}/tools/icon/${BK_DISC}.ico")
         # The exe's icon (original art, tools/icon/make_icon.py): Explorer, shortcuts, and the
         # window and taskbar, since SDL gives its window class the exe's first icon.
