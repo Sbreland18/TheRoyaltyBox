@@ -1512,6 +1512,15 @@ namespace
             MarkPresent(Rhi::LatencyMarker::PresentStart, latency_frame);
             if (m_framegen != nullptr)
                 m_framegen->BeforePresent(m_fg_frame_id);
+            // The present mode, once and again when VSync is switched (as the Vulkan backend's
+            // swap chain line says FIFO / immediate).
+            if (const int mode = sync_interval != 0 ? 1 : m_tearing ? 2 : 3; mode != m_logged_present_mode)
+            {
+                m_logged_present_mode = mode;
+                LOG_GPU(INFO, "D3D12: presenting %s", mode == 1   ? "with VSync (sync interval 1)"
+                                                      : mode == 2 ? "without VSync, tearing allowed (VRR follows the frame rate)"
+                                                                  : "without VSync (tearing not supported: the compositor's rate)");
+            }
             const auto present_start = std::chrono::steady_clock::now();
             const HRESULT result =
                 m_swap_chain->Present(sync_interval, sync_interval == 0 && m_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -4935,6 +4944,7 @@ namespace
         ComPtr<ID3D12CommandQueue> m_queue;
         ComPtr<IDXGISwapChain3> m_swap_chain;
         bool m_tearing = false; // DXGI_FEATURE_PRESENT_ALLOW_TEARING
+        int m_logged_present_mode = 0; // EndFrame's last logged mode: 1 VSync, 2 tearing, 3 neither
         std::array<ComPtr<ID3D12Resource>, kBackBufferCount> m_back_buffers;
         ComPtr<ID3D12DescriptorHeap> m_rtv_heap, m_dsv_heap, m_srv_heap, m_sampler_heap;
         uint32_t m_dsv_size = 0, m_dsv_next = 0;
