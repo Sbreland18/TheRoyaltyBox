@@ -89,7 +89,6 @@ namespace
         // is never completed, so no caller waits on it. Callers are the XAPI wrappers
         // sub_82B5AB80..sub_82B5AC28, which return the result to the title;
         // XamShowMessageBoxUIEx's caller sub_82173E50 tests for 997 (pending).
-        {"XamShowAchievementsUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowFriendRequestUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowFriendsUI", X_ERROR_FUNCTION_FAILED},
         {"XamShowGameInviteUI", X_ERROR_FUNCTION_FAILED},

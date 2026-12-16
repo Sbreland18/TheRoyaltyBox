@@ -13,6 +13,7 @@
 #include "xam_common.h"
 #include "xmp_music.h"
 #include "achievements.h"
+#include "achievement_list.h"
 
 #include <ppc_context.h>
 
@@ -23,6 +24,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -540,6 +542,49 @@ PPC_FUNC(__imp__XamShowSigninUI)
     BroadcastNotification(0x0A, 1);
     BroadcastNotification(0x09, 0);
     ctx.r3.u64 = 0;
+}
+
+// u32 XamShowAchievementsUI(user_index, title_id), as Xenia (xam_ui.cc): X_ERROR_NO_SUCH_USER
+// for a user that is not signed in (only user 0 is) or a title without achievements here,
+// X_ERROR_ACCESS_DENIED while a system UI is open (here: the achievement list), otherwise
+// XN_SYS_UI (0x09) 1, the dialog, and X_ERROR_SUCCESS; X_ERROR_FUNCTION_FAILED with XN_SYS_UI 0
+// when the dialog cannot open. Xenia's dialog is our achievement list (F4,
+// runtime/kernel/achievement_list.h); when it closes, XN_SYS_UI 0 follows after Xenia's
+// kUIDelayMillis (200 ms). Big Bumpin' (lr 0x8247188C) and Pocketbike Racer (lr 0x820B3F44)
+// call it from their main menus' ACHIEVEMENTS rows with user 0 and title 0.
+PPC_FUNC(__imp__XamShowAchievementsUI)
+{
+    (void)base;
+    IMPORT_ENTER(XamShowAchievementsUI);
+    const uint32_t user = ctx.r3.u32, title_id = ctx.r4.u32;
+    if ((user != 0 && user != 0xFF) || (title_id != 0 && title_id != GuestMemory::TitleId()))
+    {
+        LOG_KERNEL(WARN, "XamShowAchievementsUI(user %u, title %08X): no such user / title (lr=%08X)", user, title_id,
+                   uint32_t(ctx.lr));
+        ctx.r3.u64 = Xam::X_ERROR_NO_SUCH_USER;
+        return;
+    }
+    if (Port::AchievementList::IsOpen())
+    {
+        ctx.r3.u64 = Xam::X_ERROR_ACCESS_DENIED;
+        return;
+    }
+    BroadcastNotification(0x09, 1);
+    const bool shown = Port::AchievementList::OpenForTitle([] {
+        std::thread([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            BroadcastNotification(0x09, 0);
+        }).detach();
+    });
+    LOG_KERNEL(INFO, "XamShowAchievementsUI(user %u, title %08X): %s (lr=%08X)", user, title_id,
+               shown ? "achievement list open" : "list not available (Photo Mode); failed", uint32_t(ctx.lr));
+    if (!shown)
+    {
+        BroadcastNotification(0x09, 0);
+        ctx.r3.u64 = Xam::X_ERROR_FUNCTION_FAILED;
+        return;
+    }
+    ctx.r3.u64 = Xam::X_ERROR_SUCCESS;
 }
 
 // BOOL XNotifyGetNext(handle, match_id, u32* id, u32* param), as Xenia: *param = 0 and
