@@ -1641,12 +1641,28 @@ void CommandProcessor::ExpandPacked16(uint32_t format, std::vector<uint8_t>& tex
 }
 
 // Small colour resolves are also written to guest memory, as the GPU does: the title's CPU
-// reads some of them (the CharacterTool encodes its character thumbnail as a JPEG from one,
-// which stayed all zero without this). Larger ones (the scene, post-processing) are only
-// sampled, so they stay on the GPU. The copy is read back without waiting and written a frame
-// or two later (WriteBackResolves, at every swap); one read per destination is in flight.
-void CommandProcessor::RequestResolveWriteback(ResolvedTexture& rt, uint32_t base, uint32_t pitch, uint32_t height, uint32_t endian)
+// reads some of them (the CharacterTool encodes its 256x256 PNG thumbnail from its 512x256
+// save-dialog resolve, which stayed black without this). Larger ones (the scene,
+// post-processing) are only sampled, so they stay on the GPU.
+// The title waits for the resolve with an EVENT_WRITE_SHD fence, which is written as the
+// packet is parsed, so a read-back that lands a frame later is too late for a CPU reader
+// (round 30: the PNG was encoded between the resolve and the late write). A one-off resolve (its
+// destination not resolved in the two frames before) is therefore read at once, waiting for the
+// GPU, where the device can do that inside a frame (D3D12); resolves repeated every frame, and
+// every resolve on devices that cannot (Vulkan), are read back without waiting and written at
+// the next swaps (WriteBackResolves), one read per destination in flight.
+void CommandProcessor::RequestResolveWriteback(ResolvedTexture& rt, uint32_t base, uint32_t pitch, uint32_t height, uint32_t endian, bool one_off)
 {
+    if (one_off && m_device->CanReadTextureInFrame())
+    {
+        std::vector<uint8_t> rgba;
+        if (m_device->ReadTexture(*rt.texture, rgba))
+        {
+            WriteResolve({0, base, pitch, height, endian, rt.swap_rb}, rgba);
+            return;
+        }
+        LogOnce("Resolve writeback: the waiting read of 0x%08X failed; read without waiting", base);
+    }
     for (const ResolveWriteback& w : m_writebacks)
         if (w.base == base)
             return; // the read in flight is replaced by the next resolve's
@@ -1661,41 +1677,46 @@ void CommandProcessor::RequestResolveWriteback(ResolvedTexture& rt, uint32_t bas
     m_writebacks.push_back({ticket, base, pitch, height, endian, rt.swap_rb});
 }
 
+// Tiled 8_8_8_8 (Tiled2D), red and blue exchanged when the copy swaps them (as sampled, see the
+// resolved-texture fetch), then the destination's endian swap.
+void CommandProcessor::WriteResolve(const ResolveWriteback& w, const std::vector<uint8_t>& rgba)
+{
+    if (rgba.size() < size_t(w.pitch) * w.height * 4)
+        return;
+    const uint32_t pitch_aligned = (w.pitch + 31) & ~31u;
+    const uint32_t extent = pitch_aligned * ((w.height + 31) & ~31u) * 4;
+    uint8_t* dst = const_cast<uint8_t*>(PhysicalRange(w.base, extent));
+    if (dst == nullptr)
+    {
+        LogOnce("Resolve writeback: 0x%08X (%ux%u) is not in allocated physical memory", w.base, w.pitch, w.height);
+        return;
+    }
+    const uint32_t x_or = EndianXor(w.endian);
+    for (uint32_t y = 0; y < w.height; y++)
+        for (uint32_t x = 0; x < w.pitch; x++)
+        {
+            const uint8_t* t = rgba.data() + (size_t(y) * w.pitch + x) * 4;
+            const uint8_t texel[4] = {w.swap_rb ? t[2] : t[0], t[1], w.swap_rb ? t[0] : t[2], t[3]};
+            const uint32_t offset = uint32_t(Tiled2D(int32_t(x), int32_t(y), pitch_aligned, 2));
+            for (uint32_t b = 0; b < 4; b++)
+                dst[(offset + b) ^ x_or] = texel[b];
+        }
+    LogOnce("Resolve writeback: 0x%08X (%ux%u) written to guest memory%s", w.base, w.pitch, w.height, w.ticket == 0 ? " (waited)" : "");
+}
+
 void CommandProcessor::WriteBackResolves()
 {
     std::vector<uint8_t> rgba;
     for (size_t i = 0; i < m_writebacks.size();)
     {
-        const ResolveWriteback w = m_writebacks[i];
-        if (!m_device->FetchRead(w.ticket, rgba))
+        if (!m_device->FetchRead(m_writebacks[i].ticket, rgba))
         {
             i++;
             continue;
         }
+        const ResolveWriteback w = m_writebacks[i];
         m_writebacks.erase(m_writebacks.begin() + ptrdiff_t(i));
-        if (rgba.size() < size_t(w.pitch) * w.height * 4)
-            continue;
-        // Tiled 8_8_8_8 (Tiled2D), red and blue exchanged when the copy swaps them (as sampled,
-        // see the resolved-texture fetch), then the destination's endian swap.
-        const uint32_t pitch_aligned = (w.pitch + 31) & ~31u;
-        const uint32_t extent = pitch_aligned * ((w.height + 31) & ~31u) * 4;
-        uint8_t* dst = const_cast<uint8_t*>(PhysicalRange(w.base, extent));
-        if (dst == nullptr)
-        {
-            LogOnce("Resolve writeback: 0x%08X (%ux%u) is not in allocated physical memory", w.base, w.pitch, w.height);
-            continue;
-        }
-        const uint32_t x_or = EndianXor(w.endian);
-        for (uint32_t y = 0; y < w.height; y++)
-            for (uint32_t x = 0; x < w.pitch; x++)
-            {
-                const uint8_t* t = rgba.data() + (size_t(y) * w.pitch + x) * 4;
-                const uint8_t texel[4] = {w.swap_rb ? t[2] : t[0], t[1], w.swap_rb ? t[0] : t[2], t[3]};
-                const uint32_t offset = uint32_t(Tiled2D(int32_t(x), int32_t(y), pitch_aligned, 2));
-                for (uint32_t b = 0; b < 4; b++)
-                    dst[(offset + b) ^ x_or] = texel[b];
-            }
-        LogOnce("Resolve writeback: 0x%08X (%ux%u) written to guest memory", w.base, w.pitch, w.height);
+        WriteResolve(w, rgba);
     }
 }
 
@@ -1937,7 +1958,8 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
         }
     }
     if (!depth && !scaled && dest_log2_bpp == 2 && pitch <= kWritebackMaxSize && height <= kWritebackMaxSize)
-        RequestResolveWriteback(rt, base, pitch, height, dest_info & 7);
+        RequestResolveWriteback(rt, base, pitch, height, dest_info & 7, rt.last_frame == ~0ull || m_frames > rt.last_frame + 2);
+    rt.last_frame = m_frames;
     if (m_show_draw == 0 && (m_show_resolve == 0 || base == m_show_resolve))
         m_front = rt.texture.get();
     m_frame.resolves++;

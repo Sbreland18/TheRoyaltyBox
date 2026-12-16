@@ -293,6 +293,7 @@ private:
         // rect, copied again whenever a resolve wrote `texture` since (`resolves`).
         std::unique_ptr<Rhi::Texture> fetch;
         uint64_t resolves = 0, fetch_resolves = ~0ull;
+        uint64_t last_frame = ~0ull; // m_frames of its latest resolve (resolve writeback)
     };
 
     struct FrameStats
@@ -384,7 +385,8 @@ private:
         bool swap_rb = false;
     };
     std::vector<ResolveWriteback> m_writebacks;
-    void RequestResolveWriteback(ResolvedTexture& rt, uint32_t base, uint32_t pitch, uint32_t height, uint32_t endian);
+    void RequestResolveWriteback(ResolvedTexture& rt, uint32_t base, uint32_t pitch, uint32_t height, uint32_t endian, bool one_off);
+    void WriteResolve(const ResolveWriteback& w, const std::vector<uint8_t>& rgba);
     void WriteBackResolves();
     std::map<std::string, std::unique_ptr<Rhi::Pipeline>> m_pipelines;    // by pipeline description
     std::unique_ptr<Rhi::Pipeline> m_depth_pack;                          // depth resolve packing pass

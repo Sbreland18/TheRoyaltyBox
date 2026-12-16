@@ -570,6 +570,9 @@ namespace Rhi
         // Copy an R8G8B8A8 texture back to the CPU (rows of width * 4 bytes), waiting for the GPU.
         // For tests and debugging; call between frames (after EndFrame).
         virtual bool ReadTexture(Texture& texture, std::vector<uint8_t>& rgba) = 0;
+        // Whether ReadTexture also works inside a frame (it submits the frame so far, waits, and
+        // reopens it). False: only between frames, so callers read back without waiting instead.
+        virtual bool CanReadTextureInFrame() const { return false; }
 
         // Debugging (--capture-output): write the swap chain's back buffer as the next EndFrame
         // presents it to `path`, exactly as the display receives it (HDR10: PQ-encoded Rec.2020

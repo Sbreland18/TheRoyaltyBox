@@ -1549,6 +1549,9 @@ namespace
             return Check(result, "Present");
         }
 
+        // ReadTexture closes and submits the open frame list; the next call reopens it (EnsureOpen).
+        bool CanReadTextureInFrame() const override { return true; }
+
         bool ReadTexture(Rhi::Texture& texture, std::vector<uint8_t>& rgba) override
         {
             auto& t = static_cast<D3D12Texture&>(texture);
