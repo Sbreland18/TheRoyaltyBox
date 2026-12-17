@@ -81,3 +81,6 @@
 * Unlocked frame rate: only the systems listed in docs/phase4-pc-features.md were audited.
 * Pocketbike Racer's draw translation still limits the full grid start (about 40 fps): guest
   vertex and index change detection hashes about 9 KB per draw.
+* PlayStation prompts cover only the textures uploaded on the checked screens: Big Bumpin' A/B/X,
+  Sneak King A/B, Pocketbike Racer A/B. Y, LB, RB, LT and RT (and Sneak King's in-level
+  `hud_button_*`) need their identities added to `kKnown` once a screen showing them is found.

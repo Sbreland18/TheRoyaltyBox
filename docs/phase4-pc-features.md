@@ -156,3 +156,31 @@ run. The renderer work (scene camera, upscalers, frame generation, element masks
 
 * `bindings.ini SneakMode = hold` (the default) or `toggle`. In toggle mode a press of RT holds
   it until RT or Start is pressed again. It has a Controls row, greyed in the other games.
+
+## PlayStation button prompts (round 55)
+
+* **What:** with `ButtonPrompts = playstation`, or `auto` with a PlayStation pad last used, the
+  games' prompt balls become cross, circle and square in the PlayStation colours.
+* **Found:** `--dump-textures` on the menus, the match, race and level, and the pause menus.
+  * Big Bumpin': A, B and X (64x64 DXT3).
+  * Sneak King: A and B (a 42-pixel ball in a 64x64 DXT3 texture).
+  * Pocketbike Racer: A and B (32x32 DXT5).
+  * No game draws them as font glyphs.
+* **How:**
+  * `ButtonGlyphs::MatchKnown` matches each texture by its identity (the `--dump-textures`
+    name, kept in `kKnown` in `button_glyphs.cpp`).
+  * `ButtonGlyphs::Known` draws the replacement from nothing in that game's style:
+    * Big Bumpin': a glossy ball with a black rim and a black-outlined symbol;
+    * Sneak King: a smaller glossy ball with two highlight dots;
+    * Pocketbike Racer: a flat ball.
+  * The symbols are plain shapes; no art from the games or from Sony is used.
+* **Verified:**
+  * Big Bumpin': the main menu, Single Player and Select Ride show Back ○, Select ✕ and ✕ Have It
+    Your Way ▢ (square).
+  * Sneak King: the main menu and New Game show Select ✕ and Back ○.
+  * Pocketbike Racer: the menu bar shows ✕ Accept and ○ Back.
+  * With `ButtonPrompts = auto` and the scripted (Xbox) pad, the games' own prompts stay.
+* **Limits:**
+  * Y, the shoulder buttons and the triggers were not uploaded on those screens, so they are not
+    replaced.
+  * Sneak King's in-level prompts (`hud_button_*`) were not seen.

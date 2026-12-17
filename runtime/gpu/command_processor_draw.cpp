@@ -1741,6 +1741,16 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
                 if (gt.glyph && m_prompt_set == Port::PromptSet::PlayStation)
                     image = &m_glyphs.PlayStation(kind, host_format, blocks_w, blocks_h, texels.data());
             }
+            // These games' own prompt textures (compressed; button_glyphs.h kKnown), by identity.
+            const uint32_t texel_w = blocks_w * block, texel_h = blocks_h * block;
+            if (z == 0 && dimension == 1 && image == nullptr && !(gt.glyph && bpp == 4 && m_glyphs.Loaded()) && texel_w <= 64 && texel_h <= 64 && !packed16)
+            {
+                ButtonGlyphs::Kind kind;
+                const uint64_t identity = MaterialOverrides::Identity(host_format, texel_w, texel_h, texels.data(), texels.size());
+                gt.glyph = ButtonGlyphs::MatchKnown(identity, texel_w, texel_h, kind);
+                if (gt.glyph && m_prompt_set == Port::PromptSet::PlayStation)
+                    image = &m_glyphs.Known(identity, kind, texel_w, texel_h);
+            }
             if (z == 0 && image != gt.replacement && !create(image))
                 return 0;
             if (image != nullptr)
