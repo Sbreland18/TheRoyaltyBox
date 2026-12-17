@@ -316,7 +316,39 @@ Mean GPU ms over each run's last 8 seconds (`--frame-log`), all passes on as abo
   * Opacity micromaps needs a ray-traced effect on.
 * These come on top of the capability greying (no DXR 1.2, Vulkan, vendor).
 
+## Round 59: the sun's soft shadows
+
+### What the probes showed
+
+Round 58 switched the sun to hard shadows because Sneak King showed no soft sun shadow. Each
+probe this round was a temporary edit, since reverted. They ran at 100% sun strength in Sneak
+King's first level, with its 160-row bands:
+
+* **The composite works.** Forcing "blocked" into SIGMA's input for the left part of each band
+  darkened exactly that part, through SIGMA, the light's history and the apply pass.
+* **The trace matches the hard one.** The apply pass read SIGMA's raw input instead of its
+  output, with a sun disc of radius 0. It showed the same result as the hard pass. Taking out
+  the facing test (surfaces facing away from the sun) changed nothing either.
+* **Where the scene has shadows, soft shows them.** The same scripted route ends either by
+  the lumber cabin or at the forest gate. By the cabin, trunk and building shadows show with
+  SIGMA as they do hard. Big Bumpin' and
+  Pocketbike Racer show their sun shadows too.
+* **Still open:** at the forest gate, round 58's hard run showed
+  dappled canopy shadows that the soft runs there do not. I did not find the reason this round.
+
+The sun pass asks for soft shadows again when `RtSoftShadows` is on (f4f0c58).
+
+### Cost, 21:9 (1696x720), RTX 5090
+
+Shadows on, sun strength automatic, GPU ms a frame over each run:
+
+| Game | Hard | Soft (SIGMA) |
+|---|---|---|
+| Big Bumpin' | 1.96 | 2.04 |
+| Sneak King | 1.60 | 1.82 |
+| Pocketbike Racer | 1.37 | 1.47 |
+
 ## Next
 
-* **Soft sun shadows:** SIGMA leaves the sun's shadow out in Sneak King's banded frame.
+* **Soft sun shadows:** the canopy shadows at Sneak King's forest gate (above).
 * **Spot lights** in Big Bumpin' and Sneak King: find a scene that has one.
