@@ -22,7 +22,7 @@ pub const EXE_NAME: &str = "BKTrilogyLauncher.exe";
 pub const EXE_NAME: &str = "BKTrilogyLauncher";
 pub const PORTABLE_MARK: &str = "BKTrilogyLauncher.portable";
 #[cfg(windows)]
-pub const SHORTCUT_NAME: &str = "Condemned 2 Launcher.lnk";
+pub const SHORTCUT_NAME: &str = "BK Trilogy Launcher.lnk";
 /// Outside Windows: an application-menu entry (freedesktop .desktop file).
 #[cfg(not(windows))]
 pub const SHORTCUT_NAME: &str = "bktrilogy-launcher.desktop";
@@ -85,7 +85,7 @@ fn make_tree(root: &Path) -> io::Result<()> {
         fs::create_dir_all(root.join(dir))?;
     }
     if !root.join(SETTINGS).is_file() {
-        fs::write(root.join(SETTINGS), format!("# Condemned 2 launcher settings\nProfile = {DEFAULT_PROFILE}\n"))?;
+        fs::write(root.join(SETTINGS), format!("# BK Trilogy launcher settings\nProfile = {DEFAULT_PROFILE}\n"))?;
     }
     ensure_profile(root, DEFAULT_PROFILE)?;
     Ok(())
@@ -123,7 +123,7 @@ pub fn install(layout: &Layout, exe: &Path, shortcut_dirs: &[PathBuf]) -> io::Re
     for dir in shortcut_dirs {
         fs::create_dir_all(dir)?;
         let link = dir.join(SHORTCUT_NAME);
-        platform::make_shortcut(&link, &target, &layout.install_dir, "Condemned 2: launcher, builder and mod manager")?;
+        platform::make_shortcut(&link, &target, &layout.install_dir, "BK Trilogy: Big Bumpin', Pocketbike Racer and Sneak King launcher and builder")?;
         done.push(format!("shortcut {}", link.display()));
     }
     Ok(done)
@@ -133,7 +133,7 @@ pub fn install(layout: &Layout, exe: &Path, shortcut_dirs: &[PathBuf]) -> io::Re
 pub fn make_portable(layout: &Layout) -> io::Result<()> {
     fs::write(
         layout.exe_dir.join(PORTABLE_MARK),
-        "This folder is a portable Condemned 2 launcher: its profiles, builds, mods and caches stay here.\n",
+        "This folder is a portable BK Trilogy launcher: its profiles, builds, mods and caches stay here.\n",
     )?;
     make_tree(&layout.exe_dir)
 }
@@ -182,7 +182,7 @@ pub fn remove_after_exit(layout: &Layout) -> io::Result<()> {
     if !cfg!(windows) {
         // Elsewhere a running program's file can be unlinked straight away.
         fs::remove_file(&exe)?;
-        let _ = fs::remove_file(layout.install_dir.join("condemned.png")); // the menu entry's icon
+        let _ = fs::remove_file(layout.install_dir.join("bktrilogy.png")); // the menu entry's icon
         let _ = fs::remove_dir(&layout.install_dir);
         return Ok(());
     }
@@ -310,15 +310,16 @@ pub fn active_profile(root: &Path) -> String {
     }
 }
 
-/// The game's command-line arguments for a profile.
-#[cfg_attr(not(test), allow(dead_code))] // the launch in step 3 (M4) uses it
-pub fn game_args(root: &Path, profile: &str) -> Vec<String> {
+/// A game's command-line arguments for a profile: the title's own config and save folders
+/// (`<profile>/<title>/config`, `.../saves`), so the three games never share them, and the
+/// profile's active mods.
+pub fn game_args(root: &Path, profile: &str, title: &str) -> Vec<String> {
     let dir = profile_dir(root, profile);
     vec![
         "--config-dir".into(),
-        dir.join("config").display().to_string(),
+        dir.join(title).join("config").display().to_string(),
         "--save-dir".into(),
-        dir.join("saves").display().to_string(),
+        dir.join(title).join("saves").display().to_string(),
         "--mods-dir".into(),
         dir.join("active-mods").display().to_string(),
     ]
@@ -409,10 +410,10 @@ mod platform {
 
     /// An application-menu entry: `link` is a .desktop file.
     pub fn make_shortcut(link: &Path, target: &Path, work_dir: &Path, description: &str) -> io::Result<()> {
-        let icon = work_dir.join("condemned.png");
+        let icon = work_dir.join("bktrilogy.png");
         fs::write(&icon, ICON)?;
         let text = format!(
-            "[Desktop Entry]\nType=Application\nVersion=1.0\nName=Condemned 2 Launcher\nComment={description}\n\
+            "[Desktop Entry]\nType=Application\nVersion=1.0\nName=BK Trilogy Launcher\nComment={description}\n\
              Exec={}\nPath={}\nIcon={}\nTerminal=false\nCategories=Game;\nStartupWMClass=BKTrilogyLauncher\n",
             quote(target),
             work_dir.display(),
@@ -506,10 +507,10 @@ mod tests {
         let t = temp("desktop");
         let target = t.join("odd \"dir\" $x").join(EXE_NAME);
         let link = t.join(SHORTCUT_NAME);
-        platform::make_shortcut(&link, &target, &t, "Condemned 2").unwrap();
+        platform::make_shortcut(&link, &target, &t, "BK Trilogy").unwrap();
         let text = fs::read_to_string(&link).unwrap();
         assert!(text.starts_with("[Desktop Entry]\n") && text.contains("Icon=") && text.contains("Categories=Game;"));
-        assert!(t.join("condemned.png").is_file());
+        assert!(t.join("bktrilogy.png").is_file());
         assert_eq!(platform::shortcut_target(&link).unwrap(), target);
     }
 
@@ -565,10 +566,12 @@ mod tests {
         assert_eq!(list_profiles(&root).len(), 2);
         write_setting(&root, "Profile", "Second run").unwrap();
         assert_eq!(active_profile(&root), "Second run");
-        let a = game_args(&root, DEFAULT_PROFILE);
-        let b = game_args(&root, "Second run");
+        let a = game_args(&root, DEFAULT_PROFILE, "sneakking");
+        let b = game_args(&root, "Second run", "sneakking");
         assert_eq!(a.len(), 6);
         assert!(a.iter().zip(&b).filter(|(x, y)| x != y).count() == 3, "config, saves and mods all differ");
+        let c = game_args(&root, DEFAULT_PROFILE, "bigbumpin");
+        assert!(a.iter().zip(&c).filter(|(x, y)| x != y).count() == 2, "each title has its own config and saves");
         fs::write(profile_dir(&root, "Second run").join("saves").join("slot1"), b"x").unwrap();
         let trashed = delete_profile(&root, "Second run").unwrap();
         assert!(trashed.join("saves").join("slot1").is_file(), "deleted profiles are kept in trash");

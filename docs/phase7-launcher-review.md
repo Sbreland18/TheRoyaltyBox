@@ -54,3 +54,53 @@ steps and tools:
    three a copy is.
 2. The pipeline's title list: steps 3 to 8 run per title, sharing one XenonRecomp build.
 3. Executables, profiles, shortcuts and log names per title, then the window's title picker.
+
+## Round 62: the three-game hub (started)
+
+The Condemned 2 branding, names and single-game manifest are gone from `launcher/`. In their
+place:
+
+* **Manifest** (`manifest.rs`, `manifest_files.rs`):
+  * three titles: id, name, title ID, CMake switch;
+  * their executables: default.xex, plus CharacterTool.xex on Big Bumpin' and Pocketbike Racer,
+    each with its `<stem>_unpacked.xex` SHA-256;
+  * 406 dump files (path, size, SHA-256). `launcher/tools/make_manifest.py` writes them from
+    each disc's `build/phase0_report/<title>_manifest.tsv`. These are facts only: names, sizes
+    and hashes.
+* **Intake** (`evidence.rs`, `step2.rs`, the "Add Discs" page):
+  * Each copy found is named by its default.xex: the size picks the title, the SHA-256
+    confirms it. Anything else is listed as "Not one of the three".
+  * Each title is verified on its own and remembered as `Evidence.<title>` in launcher.ini, so
+    1, 2 or all 3 titles can be added.
+  * Checked in place on the owner's PC: the three extracted folders and the three disc images
+    all pass (the hybrid discs at 0x18300000, Sneak King's rebuilt image at 0).
+* **Pipeline** (`pipeline.rs`, "Now Serving"): builds any chosen titles in one shared build
+  folder.
+  * `source/<title>/game`, each executable unpacked and hash-checked.
+  * XenonRecomp once, then `recomp/<exe>/generated` per executable, each with its own
+    `config_<exe>.toml`.
+  * CMake with `BK_SOURCE_ROOT`, `BK_RECOMP_ROOT`, and `BK_BUILD_<TITLE>` on for every title
+    recompiled there.
+  * One compile, then shader prep per title.
+  * Disk room: 6 GB plus 5 GB a title.
+* **Per-title runs:**
+  * `<Target>Recomp` per title;
+  * each title's own `<profile>/<title>/config` and `saves`;
+  * `--launch --game <id>` and repeatable `--build-headless`.
+* **The Combo Tray** (`ui/app.slint`, `step3.rs`):
+  * three cards with the procedural icons from `tools/icon/`;
+  * status pills: Needs Dump, Ready to Build, Building..., Ready to Play;
+  * Build, Play and Add Disc / Dump per card, plus Build All Owned;
+  * the header takes the selected game's colours.
+* **Theme:** the "Flame-Broiled & Royal Crown" palette (with Light Diner Tray and High Contrast
+  toggles), system fonts only (Bahnschrift, Consolas).
+* **Renamed:** the Steam entry, shortcuts, logs zip, update remote, web page and AppImage entry
+  are now BK Trilogy's.
+
+Still to do:
+
+* the Royal Gamerscore bar;
+* per-game Settings sync;
+* per-game mod tabs;
+* individual Steam entries per game;
+* the UI sounds' diner chimes.

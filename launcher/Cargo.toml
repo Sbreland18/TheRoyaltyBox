@@ -1,4 +1,5 @@
-# The Condemned 2 launcher, local builder and installer (CLAUDE.md §5.6; docs/phase7-launcher.md).
+# BKTrilogyLauncher: the unified launcher, local builder and installer for Big Bumpin',
+# Pocketbike Racer and Sneak King (CLAUDE.md §11; docs/phase7-launcher-review.md).
 # Every dependency is pinned exactly; Cargo.lock is committed.
 [package]
 name = "bktrilogy-launcher"
@@ -6,8 +7,8 @@ version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
-license = "LicenseRef-Condemned2-Port"
-description = "Condemned 2 (Xbox 360) native PC port: launcher, local builder and installer"
+license = "LicenseRef-BKTrilogy-Port"
+description = "BK Trilogy (Xbox 360) native PC ports: unified launcher, local builder and installer"
 
 [[bin]]
 name = "BKTrilogyLauncher"

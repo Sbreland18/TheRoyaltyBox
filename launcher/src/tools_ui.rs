@@ -124,7 +124,7 @@ fn add_mod(app: &AppWindow, root: &Path, path: &Path) {
 
 fn diagnostic_text(root: &Path) -> String {
     let report = diag::run();
-    let mut text = format!("Condemned 2 launcher {}\n{}\n{}\n\n", env!("CARGO_PKG_VERSION"), report.tier_title, report.tier_body);
+    let mut text = format!("BK Trilogy launcher {}\n{}\n{}\n\n", env!("CARGO_PKG_VERSION"), report.tier_title, report.tier_body);
     for r in report.rows {
         text.push_str(&format!("{}: {}\n", r.label, r.value));
     }
@@ -348,7 +348,7 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
             }
             if let WindowEvent::DroppedFile(path) = event {
                 if let Some(app) = weak.upgrade() {
-                    app.set_step(3);
+                    app.set_step(4);
                     add_mod(&app, &r, path);
                 }
             }
@@ -381,7 +381,7 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
             }
         }
         let _ = r;
-        app.set_tools_status(format!("Added \"Condemned 2\" to Steam: {}", done.join("; ")).into());
+        app.set_tools_status(format!("Added \"{}\" to Steam: {}", steam::APP_NAME, done.join("; ")).into());
     });
 
     let (weak, r) = (app.as_weak(), root.clone());

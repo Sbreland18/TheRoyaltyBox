@@ -1,5 +1,7 @@
-// The launcher's window: an SCU case-file look (charcoal, cyan, amber, crimson), three intake
-// steps, the About screen. docs/phase7-launcher.md.
+// The BK Trilogy launcher's window (CLAUDE.md §11.1): a retro-2006 royal diner look, "Flame-Broiled
+// & Royal Crown" (charcoal grill, toasted bun, flame red, crown gold, sesame cream), the Combo
+// Tray of the three games, Add Discs, Now Serving, the tools, the About screen. Original
+// procedural art (tools/icon/make_icon.py) and system fonts only.
 
 import { Button, CheckBox, ScrollView, AboutSlint, ComboBox, LineEdit } from "std-widgets.slint";
 
@@ -30,24 +32,64 @@ export struct BuildStep {
 }
 
 export struct EvidenceItem {
+    title: string,
     kind: string,
     path: string,
     size: string,
+    // one of the three titles
+    known: bool,
+}
+
+export struct GameCard {
+    id: string,
+    name: string,
+    tagline: string,
+    // 0 Needs Dump, 1 Ready to Build, 2 Building..., 3 Ready to Play
+    status: int,
+    status-text: string,
+    detail: string,
 }
 
 export global Theme {
     in-out property <bool> high-contrast: false;
     in-out property <bool> reduced-motion: false;
-    out property <color> bg: high-contrast ? #000000 : #0d0f10;
-    out property <color> panel: high-contrast ? #000000 : #181b1d;
-    out property <color> line: high-contrast ? #ffffff : #33393d;
-    out property <color> text: high-contrast ? #ffffff : #c8ccd1;
-    out property <color> dim: high-contrast ? #e0e0e0 : #7b828a;
-    out property <color> cyan: high-contrast ? #00ffff : #6fa3b0;
-    out property <color> amber: high-contrast ? #ffd200 : #c88a32;
-    out property <color> crimson: high-contrast ? #ff5050 : #8c2626;
+    // Light Diner Tray mode (the default is Dark Grill).
+    in-out property <bool> light: false;
+    out property <color> bg: high-contrast ? #000000 : light ? #F7EFE4 : #1B1310;
+    out property <color> panel: high-contrast ? #000000 : light ? #FFFFFF : #2A1E18;
+    out property <color> line: high-contrast ? #ffffff : light ? #D9C8B4 : #4A372C;
+    out property <color> text: high-contrast ? #ffffff : light ? #261812 : #F7EFE4;
+    out property <color> dim: high-contrast ? #e0e0e0 : light ? #6E5A4C : #B9A592;
+    // Royal Crown Gold: accents, the active page, headings.
+    out property <color> gold: high-contrast ? #ffd200 : light ? #B87F00 : #F2A900;
+    // Flame Red: the main buttons and failures.
+    out property <color> flame: high-contrast ? #ff5050 : #D62300;
+    // Lettuce / Pickle Green: verified and ready.
+    out property <color> green: high-contrast ? #00ff66 : #2E9E47;
+    // Royal Blue: secondary badges.
+    out property <color> blue: high-contrast ? #66aaff : #1E56C5;
     out property <string> head: "Bahnschrift";
     out property <string> mono: "Consolas";
+    // Each game's accent (Combo Tray): Big Bumpin's carnival crimson, Pocketbike Racer's racing
+    // orange, Sneak King's midnight navy.
+    public pure function accent(game: int) -> color {
+        if (high-contrast) { return #ffffff; }
+        if (game == 0) { return #E0245E; }
+        if (game == 1) { return #FF7A00; }
+        return #1E2F6E;
+    }
+    public pure function accent2(game: int) -> color {
+        if (high-contrast) { return #ffffff; }
+        if (game == 0) { return #19C3E6; }
+        if (game == 1) { return #F2A900; }
+        return #F2A900;
+    }
+    public pure function pill(status: int) -> color {
+        if (status == 3) { return green; }
+        if (status == 2) { return gold; }
+        if (status == 1) { return blue; }
+        return line;
+    }
 }
 
 component StepTab inherits Rectangle {
@@ -55,10 +97,10 @@ component StepTab inherits Rectangle {
     in property <string> title;
     in property <bool> active;
     callback clicked;
-    height: 64px;
+    height: 46px;
     background: active ? Theme.panel : transparent;
     border-width: 1px;
-    border-color: active ? Theme.cyan : Theme.line;
+    border-color: active ? Theme.gold : Theme.line;
     touch := TouchArea { clicked => { root.clicked(); } }
     HorizontalLayout {
         padding-left: 14px;
@@ -68,7 +110,7 @@ component StepTab inherits Rectangle {
             text: "0" + index;
             font-family: Theme.mono;
             font-size: 22px;
-            color: active ? Theme.cyan : Theme.dim;
+            color: active ? Theme.gold : Theme.dim;
             vertical-alignment: center;
         }
         Text {
@@ -93,7 +135,7 @@ component DiagLine inherits Rectangle {
             Rectangle {
                 width: 8px;
                 height: 8px;
-                background: entry.level == 0 ? Theme.cyan : entry.level == 1 ? Theme.amber : Theme.crimson;
+                background: entry.level == 0 ? Theme.green : entry.level == 1 ? Theme.gold : Theme.flame;
             }
         }
         Text {
@@ -108,7 +150,7 @@ component DiagLine inherits Rectangle {
             text: entry.value;
             font-family: Theme.mono;
             font-size: 14px;
-            color: entry.level == 2 ? Theme.crimson : Theme.text;
+            color: entry.level == 2 ? Theme.flame : Theme.text;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -127,7 +169,7 @@ component ProgressStrip inherits Rectangle {
         y: 1px;
         height: parent.height - 2px;
         width: (parent.width - 2px) * Math.clamp(root.progress, 0, 1);
-        background: Theme.amber;
+        background: Theme.gold;
     }
 }
 
@@ -138,20 +180,88 @@ component EvidenceLine inherits Rectangle {
     height: 46px;
     background: selected ? Theme.panel : touch.has-hover ? #ffffff08 : transparent;
     border-width: 1px;
-    border-color: selected ? Theme.cyan : Theme.line;
+    border-color: selected ? Theme.gold : Theme.line;
     touch := TouchArea { clicked => { root.clicked(); } }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 14px;
-        Text { width: 130px; text: item.kind; font-size: 14px; font-weight: 600; color: selected ? Theme.cyan : Theme.text; vertical-alignment: center; }
+        Text { width: 170px; text: item.title; font-size: 14px; font-weight: 700; color: !item.known ? Theme.dim : selected ? Theme.gold : Theme.text; vertical-alignment: center; overflow: elide; }
+        Text { width: 120px; text: item.kind; font-size: 13px; color: Theme.dim; vertical-alignment: center; }
         Text { text: item.path; font-family: Theme.mono; font-size: 13px; color: Theme.text; vertical-alignment: center; overflow: elide; }
         Text { width: 80px; text: item.size; font-family: Theme.mono; font-size: 13px; color: Theme.dim; vertical-alignment: center; horizontal-alignment: right; }
     }
 }
 
+// A Combo Tray card: the game's procedural emblem, its name, status pill and buttons.
+component TrayCard inherits Rectangle {
+    in property <int> index;
+    in property <GameCard> card;
+    in property <bool> selected;
+    in property <bool> busy;
+    callback picked;
+    callback build;
+    callback play;
+    callback add-disc;
+    background: Theme.panel;
+    border-radius: 10px;
+    border-width: selected ? 3px : 1px;
+    border-color: selected ? Theme.accent(index) : Theme.line;
+    touch := TouchArea { clicked => { root.picked(); } }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        // The game's colours across the top, with its stripe (hazard, checker, spotlight).
+        Rectangle {
+            height: 120px;
+            border-radius: 8px;
+            background: @linear-gradient(135deg, Theme.accent(index) 0%, Theme.accent(index).darker(0.6) 100%);
+            for i in 8: Rectangle {
+                x: parent.width - 16px * (i + 1);
+                y: parent.height - 12px;
+                width: 8px;
+                height: 12px;
+                background: Theme.accent2(index);
+                opacity: root.index == 1 ? (Math.mod(i, 2) == 0 ? 1 : 0.2) : 0.7;
+            }
+            Image {
+                width: 104px;
+                height: 104px;
+                source: root.index == 0 ? @image-url("../../tools/icon/bigbumpin-256.png")
+                    : root.index == 1 ? @image-url("../../tools/icon/pocketbikeracer-256.png")
+                    : @image-url("../../tools/icon/sneakking-256.png");
+            }
+        }
+        Text { text: card.name; font-size: 22px; font-weight: 800; color: Theme.text; }
+        Text { text: card.tagline; font-size: 13px; color: Theme.dim; }
+        HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                height: 26px;
+                width: pill-text.preferred-width + 24px;
+                border-radius: 13px;
+                background: Theme.pill(card.status);
+                pill-text := Text {
+                    text: card.status-text;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Theme.high-contrast ? #000000 : card.status == 0 ? Theme.text : #ffffff;
+                }
+            }
+        }
+        Text { text: card.detail; font-family: Theme.mono; font-size: 11px; color: Theme.dim; wrap: word-wrap; min-height: 30px; }
+        Rectangle { }
+        HorizontalLayout {
+            spacing: 8px;
+            if card.status == 0: Button { text: "Add Disc / Dump"; clicked => { root.add-disc(); } }
+            if card.status != 0: Button { text: card.status == 3 ? "Rebuild" : "Build"; enabled: !root.busy; clicked => { root.build(); } }
+            if card.status == 3: Button { text: "PLAY"; primary: true; enabled: !root.busy; clicked => { root.play(); } }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
-    title: "Condemned 2: Launcher";
+    title: "BK Trilogy Launcher";
     icon: @image-url("../../tools/icon/bktrilogy-256.png");
     preferred-width: 1120px;
     preferred-height: 700px;
@@ -172,6 +282,11 @@ export component AppWindow inherits Window {
     in-out property <int> step: 0;
     in-out property <bool> about-open: false;
     callback refresh-diagnostic();
+
+    // The Combo Tray
+    in property <[GameCard]> cards;
+    in-out property <int> selected-game: 2;
+    in property <string> tray-status;
 
     // Step 2
     in property <[EvidenceItem]> evidence;
@@ -218,9 +333,10 @@ export component AppWindow inherits Window {
     in property <string> build-copy;
     in property <bool> building;
     in property <bool> can-launch;
-    callback start-build();
+    // -1: every title whose copy passed; 0-2: that title.
+    callback start-build(int);
     callback cancel-build();
-    callback launch-game();
+    callback launch-game(int);
     callback refresh-build();
 
     // UI sounds (sounds.rs): a click on presses, a thud when the page changes.
@@ -258,9 +374,9 @@ export component AppWindow inherits Window {
     callback uninstall();
     callback save-logs();
 
-    // Keyboard: Left/Right or 1-3 pick a step, F1 the About screen, Esc closes it, F5 re-checks.
+    // Keyboard: Left/Right or 1-5 pick a page, F1 the About screen, Esc closes it, F5 re-checks.
     // A controller's D-pad and buttons reach the same functions from Rust (main.rs).
-    public function next-step() { root.step = Math.min(3, root.step + 1); }
+    public function next-step() { root.step = Math.min(4, root.step + 1); }
     public function previous-step() { root.step = Math.max(0, root.step - 1); }
     public function back() {
         if (root.about-open) { root.about-open = false; }
@@ -272,7 +388,7 @@ export component AppWindow inherits Window {
         key-pressed(event) => {
             if (event.text == Key.RightArrow) { root.next-step(); return accept; }
             if (event.text == Key.LeftArrow) { root.previous-step(); return accept; }
-            if (event.text == "1" || event.text == "2" || event.text == "3" || event.text == "4") {
+            if (event.text == "1" || event.text == "2" || event.text == "3" || event.text == "4" || event.text == "5") {
                 root.step = event.text.to-float() - 1;
                 return accept;
             }
@@ -283,25 +399,27 @@ export component AppWindow inherits Window {
         }
 
         VerticalLayout {
-            // Header: case file stamp.
+            // Header: the crown emblem, the title, and the selected game's colours.
             Rectangle {
-                height: 78px;
-                background: Theme.panel;
-                Rectangle { y: parent.height - 2px; height: 2px; background: Theme.crimson; }
+                height: 84px;
+                background: Theme.high-contrast ? Theme.panel : @linear-gradient(90deg, Theme.panel 0%, Theme.panel 45%, Theme.accent(root.selected-game) 100%);
+                Rectangle { y: parent.height - 4px; height: 4px; background: Theme.accent(root.selected-game); }
+                Rectangle { y: parent.height - 4px; height: 2px; background: Theme.gold; }
                 HorizontalLayout {
-                    padding-left: 24px;
+                    padding-left: 20px;
                     padding-right: 24px;
-                    spacing: 18px;
+                    spacing: 14px;
+                    Image { width: 60px; source: @image-url("../../tools/icon/bktrilogy-256.png"); }
                     VerticalLayout {
                         alignment: center;
-                        Text { text: "SERIAL CRIME UNIT // CASE FILE"; font-family: Theme.mono; font-size: 12px; color: Theme.amber; letter-spacing: 2px; }
-                        Text { text: "CONDEMNED 2"; font-size: 34px; font-weight: 800; letter-spacing: 6px; color: Theme.text; }
+                        Text { text: "THE ROYALTY BOX // A FAN-MADE PC COLLECTION"; font-family: Theme.mono; font-size: 12px; color: Theme.gold; letter-spacing: 2px; }
+                        Text { text: "BK TRILOGY"; font-size: 34px; font-weight: 800; letter-spacing: 6px; color: Theme.text; }
                     }
                     Rectangle { }
                     VerticalLayout {
                         alignment: center;
-                        Text { text: "native PC port  " + root.version; font-family: Theme.mono; font-size: 12px; color: Theme.dim; horizontal-alignment: right; }
-                        Text { text: root.controller; font-family: Theme.mono; font-size: 12px; color: Theme.dim; horizontal-alignment: right; }
+                        Text { text: "launcher " + root.version; font-family: Theme.mono; font-size: 12px; color: Theme.text; horizontal-alignment: right; }
+                        Text { text: root.controller; font-family: Theme.mono; font-size: 12px; color: Theme.text; horizontal-alignment: right; }
                     }
                     VerticalLayout {
                         alignment: center;
@@ -316,15 +434,16 @@ export component AppWindow inherits Window {
                     width: 290px;
                     background: Theme.bg;
                     VerticalLayout {
-                        padding: 18px;
-                        spacing: 10px;
-                        Text { text: "INTAKE"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.amber; }
-                        StepTab { index: 1; title: "HARDWARE DIAGNOSTIC"; active: root.step == 0; clicked => { root.step = 0; } }
-                        StepTab { index: 2; title: "LOCATE EVIDENCE"; active: root.step == 1; clicked => { root.step = 1; } }
-                        StepTab { index: 3; title: "RECONSTRUCT & LAUNCH"; active: root.step == 2; clicked => { root.step = 2; } }
-                        StepTab { index: 4; title: "CASE TOOLS"; active: root.step == 3; clicked => { root.step = 3; } }
+                        padding: 16px;
+                        spacing: 7px;
+                        Text { text: "MENU"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.gold; }
+                        StepTab { index: 1; title: "THE COMBO TRAY"; active: root.step == 0; clicked => { root.step = 0; } }
+                        StepTab { index: 2; title: "HARDWARE CHECK"; active: root.step == 1; clicked => { root.step = 1; } }
+                        StepTab { index: 3; title: "ADD DISCS"; active: root.step == 2; clicked => { root.step = 2; } }
+                        StepTab { index: 4; title: "NOW SERVING"; active: root.step == 3; clicked => { root.step = 3; } }
+                        StepTab { index: 5; title: "HAVE IT YOUR WAY"; active: root.step == 4; clicked => { root.step = 4; } }
                         Rectangle { }
-                        Text { text: "PROFILE"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.amber; }
+                        Text { text: "PROFILE"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.gold; }
                         ComboBox {
                             model: root.profiles;
                             current-value <=> root.profile;
@@ -340,13 +459,14 @@ export component AppWindow inherits Window {
                             name := LineEdit { placeholder-text: "name"; accepted(text) => { root.new-profile(text); } }
                             Button { text: "Add"; clicked => { root.new-profile(name.text); } }
                         }
-                        if root.profile-status != "": Text { text: root.profile-status; font-family: Theme.mono; font-size: 11px; color: Theme.amber; wrap: word-wrap; }
+                        if root.profile-status != "": Text { text: root.profile-status; font-family: Theme.mono; font-size: 11px; color: Theme.gold; wrap: word-wrap; }
                         Text { text: root.mode-text; font-family: Theme.mono; font-size: 11px; color: Theme.dim; wrap: word-wrap; }
                         CheckBox { text: "Reduced motion"; checked <=> Theme.reduced-motion; }
                         CheckBox { text: "High contrast"; checked <=> Theme.high-contrast; }
+                        CheckBox { text: "Light diner tray"; checked <=> Theme.light; }
                         CheckBox { text: "UI sounds"; checked <=> root.ui-sounds; toggled => { root.ui-sounds-changed(self.checked); } }
                         Text {
-                            text: "← → or 1-4: pages   F1: about   F5: re-check";
+                            text: "← → or 1-5: pages   F1: about   F5: re-check";
                             font-family: Theme.mono; font-size: 11px; color: Theme.dim; wrap: word-wrap;
                         }
                     }
@@ -360,7 +480,45 @@ export component AppWindow inherits Window {
                         padding: 26px;
                         spacing: 14px;
                         HorizontalLayout {
-                            Text { text: "HARDWARE DIAGNOSTIC"; font-size: 26px; font-weight: 700; letter-spacing: 2px; color: Theme.text; }
+                            spacing: 8px;
+                            Text { text: "THE COMBO TRAY"; font-size: 26px; font-weight: 700; letter-spacing: 2px; color: Theme.text; }
+                            Rectangle { }
+                            Button { text: "Add Discs"; clicked => { root.step = 2; } }
+                            Button {
+                                text: "Build All Owned";
+                                primary: true;
+                                enabled: !root.building && (root.cards[0].status > 0 || root.cards[1].status > 0 || root.cards[2].status > 0);
+                                clicked => { root.start-build(-1); root.step = 3; }
+                            }
+                        }
+                        Text {
+                            text: "Your three games, built on this PC from your own copies. Any one, two or all three: a game you have not added waits here.";
+                            font-family: Theme.mono; font-size: 12px; color: Theme.dim; wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            for c[i] in root.cards: TrayCard {
+                                // Three equal cards, whatever their text.
+                                preferred-width: 200px;
+                                min-width: 180px;
+                                horizontal-stretch: 1;
+                                index: i;
+                                card: c;
+                                selected: root.selected-game == i;
+                                busy: root.building;
+                                picked => { root.selected-game = i; }
+                                build => { root.selected-game = i; root.start-build(i); root.step = 3; }
+                                play => { root.selected-game = i; root.launch-game(i); }
+                                add-disc => { root.selected-game = i; root.step = 2; }
+                            }
+                        }
+                        Text { text: root.tray-status; font-family: Theme.mono; font-size: 12px; color: Theme.text; wrap: word-wrap; }
+                    }
+                    if root.step == 1: VerticalLayout {
+                        padding: 26px;
+                        spacing: 14px;
+                        HorizontalLayout {
+                            Text { text: "HARDWARE CHECK"; font-size: 26px; font-weight: 700; letter-spacing: 2px; color: Theme.text; }
                             Rectangle { }
                             Button { text: "Re-check"; clicked => { root.refresh-diagnostic(); } }
                         }
@@ -368,11 +526,11 @@ export component AppWindow inherits Window {
                             height: 74px;
                             background: Theme.panel;
                             border-width: 1px;
-                            border-color: root.tier-level == 0 ? Theme.cyan : root.tier-level == 1 ? Theme.amber : Theme.crimson;
+                            border-color: root.tier-level == 0 ? Theme.gold : root.tier-level == 1 ? Theme.gold : Theme.flame;
                             VerticalLayout {
                                 padding: 12px;
                                 spacing: 4px;
-                                Text { text: root.tier-title; font-size: 20px; font-weight: 700; color: root.tier-level == 2 ? Theme.crimson : Theme.cyan; }
+                                Text { text: root.tier-title; font-size: 20px; font-weight: 700; color: root.tier-level == 2 ? Theme.flame : Theme.gold; }
                                 Text { text: root.tier-body; font-family: Theme.mono; font-size: 13px; color: Theme.text; wrap: word-wrap; }
                             }
                         }
@@ -382,19 +540,19 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.step == 1: VerticalLayout {
+                    if root.step == 2: VerticalLayout {
                         padding: 26px;
                         spacing: 12px;
                         HorizontalLayout {
                             spacing: 8px;
-                            Text { text: "LOCATE EVIDENCE"; font-size: 26px; font-weight: 700; letter-spacing: 2px; color: Theme.text; }
+                            Text { text: "ADD DISCS"; font-size: 26px; font-weight: 700; letter-spacing: 2px; color: Theme.text; }
                             Rectangle { }
                             Button { text: root.scanning ? "Scanning..." : "Scan again"; enabled: !root.scanning && !root.verifying; clicked => { root.scan(); } }
                             Button { text: "Browse folder"; enabled: !root.verifying; clicked => { root.browse-folder(); } }
                             Button { text: "Browse .iso"; enabled: !root.verifying; clicked => { root.browse-file(); } }
                         }
                         Text {
-                            text: "Your own copy of Condemned 2: its Games on Demand package (534507EF), a disc image (.iso), or the extracted files with default.xex. Downloads, Desktop and Documents are searched; it is only read, never changed or sent anywhere.";
+                            text: "Your own copies of Big Bumpin' (4D538801), Pocketbike Racer (4D538803) or Sneak King (4D538802): any 1, 2 or all 3. A Games on Demand package, a disc image (.iso, the hybrid discs too), or the extracted files with default.xex. Downloads, Desktop and Documents are searched; each copy is named by its default.xex, only read, never changed or sent anywhere. Pick one to check it.";
                             font-family: Theme.mono; font-size: 12px; color: Theme.dim; wrap: word-wrap;
                         }
                         if root.evidence.length == 0: Rectangle {
@@ -402,7 +560,7 @@ export component AppWindow inherits Window {
                             border-width: 1px;
                             border-color: Theme.line;
                             Text {
-                                text: root.scanning ? "Searching Downloads, Desktop and Documents..." : "No copy found. Use Browse to point at it.";
+                                text: root.scanning ? "Searching Downloads, Desktop and Documents..." : "No copy found. Use Browse to point at one.";
                                 font-family: Theme.mono; font-size: 13px; color: Theme.dim;
                             }
                         }
@@ -415,16 +573,16 @@ export component AppWindow inherits Window {
                             height: 66px;
                             background: Theme.panel;
                             border-width: 1px;
-                            border-color: root.verify-level == 0 ? Theme.cyan : root.verify-level == 2 ? Theme.crimson : Theme.line;
+                            border-color: root.verify-level == 0 ? Theme.gold : root.verify-level == 2 ? Theme.flame : Theme.line;
                             VerticalLayout {
                                 padding: 10px;
                                 spacing: 8px;
                                 HorizontalLayout {
                                     spacing: 10px;
                                     Text {
-                                        text: "EVIDENCE VERIFICATION";
+                                        text: "CHECK";
                                         font-size: 13px; font-weight: 700; letter-spacing: 1px;
-                                        color: root.verify-level == 0 ? Theme.cyan : root.verify-level == 2 ? Theme.crimson : Theme.amber;
+                                        color: root.verify-level == 0 ? Theme.gold : root.verify-level == 2 ? Theme.flame : Theme.gold;
                                     }
                                     Text { text: root.verify-status; font-family: Theme.mono; font-size: 13px; color: Theme.text; overflow: elide; }
                                     Rectangle { }
@@ -441,14 +599,14 @@ export component AppWindow inherits Window {
                         Text {
                             text: root.disk-text;
                             font-family: Theme.mono; font-size: 12px;
-                            color: root.disk-level == 0 ? Theme.dim : root.disk-level == 1 ? Theme.amber : Theme.crimson;
+                            color: root.disk-level == 0 ? Theme.dim : root.disk-level == 1 ? Theme.gold : Theme.flame;
                         }
                     }
-                    if root.step == 3: VerticalLayout {
+                    if root.step == 4: VerticalLayout {
                         padding: 26px;
                         spacing: 8px;
-                        Text { text: "CASE TOOLS"; font-size: 26px; font-weight: 700; letter-spacing: 2px; color: Theme.text; }
-                        Text { text: "UPSCALER MODULES"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.amber; }
+                        Text { text: "HAVE IT YOUR WAY"; font-size: 26px; font-weight: 700; letter-spacing: 2px; color: Theme.text; }
+                        Text { text: "UPSCALER MODULES"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.gold; }
                         for m[i] in root.module-rows: CheckBox {
                             text: m.name + (m.available ? "" : "  (not in this build)");
                             checked: m.on;
@@ -463,7 +621,7 @@ export component AppWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            Text { text: "UPDATES"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.amber; vertical-alignment: center; }
+                            Text { text: "UPDATES"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.gold; vertical-alignment: center; }
                             ComboBox {
                                 width: 120px;
                                 model: ["Stable", "Nightly"];
@@ -484,7 +642,7 @@ export component AppWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            Text { text: "MODS (FIRST WINS)"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.amber; vertical-alignment: center; }
+                            Text { text: "MODS (FIRST WINS)"; font-family: Theme.mono; font-size: 12px; letter-spacing: 2px; color: Theme.gold; vertical-alignment: center; }
                             Text { text: "drop folders or .zip files on the window"; font-family: Theme.mono; font-size: 11px; color: Theme.dim; vertical-alignment: center; }
                             Rectangle { }
                             Button { text: "Add folder"; clicked => { root.mod-add-folder(); } }
@@ -525,18 +683,18 @@ export component AppWindow inherits Window {
                             Text { text: root.tools-status; font-family: Theme.mono; font-size: 12px; color: Theme.text; vertical-alignment: center; wrap: word-wrap; }
                         }
                     }
-                    if root.step == 2: VerticalLayout {
+                    if root.step == 3: VerticalLayout {
                         padding: 26px;
                         spacing: 10px;
                         HorizontalLayout {
                             spacing: 8px;
-                            Text { text: "RECONSTRUCT & LAUNCH"; font-size: 26px; font-weight: 700; letter-spacing: 2px; color: Theme.text; }
+                            Text { text: "NOW SERVING"; font-size: 26px; font-weight: 700; letter-spacing: 2px; color: Theme.text; }
                             Rectangle { }
-                            if !root.building: Button { text: root.can-launch ? "Rebuild" : "Reconstruct"; enabled: root.build-copy != ""; clicked => { root.start-build(); } }
+                            if !root.building: Button { text: "Build All Owned"; enabled: root.build-copy != ""; clicked => { root.start-build(-1); } }
                             if root.building: Button { text: "Cancel"; clicked => { root.cancel-build(); } }
-                            Button { text: "LAUNCH"; primary: true; enabled: root.can-launch && !root.building; clicked => { root.launch-game(); } }
+                            Button { text: "Back to the tray"; primary: true; enabled: !root.building; clicked => { root.step = 0; } }
                         }
-                        Text { text: "Copy: " + (root.build-copy == "" ? "none checked yet (step 2)" : root.build-copy); font-family: Theme.mono; font-size: 12px; color: Theme.dim; overflow: elide; }
+                        Text { text: "Copies: " + (root.build-copy == "" ? "none checked yet (Add Discs)" : root.build-copy); font-family: Theme.mono; font-size: 12px; color: Theme.dim; overflow: elide; }
                         Text { text: "Source: " + root.build-source; font-family: Theme.mono; font-size: 12px; color: Theme.dim; overflow: elide; }
                         ProgressStrip { progress: root.build-progress; }
                         Text { text: root.build-status; font-family: Theme.mono; font-size: 13px; color: Theme.text; wrap: word-wrap; }
@@ -547,11 +705,11 @@ export component AppWindow inherits Window {
                                 width: 22px;
                                 text: s.state == 0 ? "○" : s.state == 1 ? "✱" : s.state == 4 ? "✗" : "✓";
                                 font-family: Theme.mono; font-size: 15px; vertical-alignment: center;
-                                color: s.state == 1 ? Theme.amber : s.state == 4 ? Theme.crimson : s.state == 0 ? Theme.dim : Theme.cyan;
+                                color: s.state == 1 ? Theme.gold : s.state == 4 ? Theme.flame : s.state == 0 ? Theme.dim : Theme.gold;
                             }
                             Text { width: 230px; text: s.name; font-size: 14px; vertical-alignment: center; color: s.state == 0 ? Theme.dim : Theme.text; }
                             VerticalLayout { alignment: center; width: 180px; ProgressStrip { progress: s.progress; height: 6px; } }
-                            Text { text: s.state == 3 ? "skipped: " + s.note : s.note; font-family: Theme.mono; font-size: 12px; vertical-alignment: center; color: s.state == 4 ? Theme.crimson : Theme.dim; overflow: elide; }
+                            Text { text: s.state == 3 ? "skipped: " + s.note : s.note; font-family: Theme.mono; font-size: 12px; vertical-alignment: center; color: s.state == 4 ? Theme.flame : Theme.dim; overflow: elide; }
                         }
                         Rectangle {
                             background: #00000060;
@@ -596,7 +754,7 @@ export component AppWindow inherits Window {
             height: 170px;
             background: Theme.panel;
             border-width: 1px;
-            border-color: Theme.crimson;
+            border-color: Theme.flame;
             VerticalLayout {
                 padding: 20px;
                 spacing: 12px;
@@ -621,7 +779,7 @@ export component AppWindow inherits Window {
             alignment: center;
             padding: 60px;
             spacing: 18px;
-            Text { text: "CASE FILE // INSTALLATION"; font-family: Theme.mono; font-size: 13px; letter-spacing: 2px; color: Theme.amber; horizontal-alignment: center; }
+            Text { text: "THE ROYAL KITCHEN // INSTALLATION"; font-family: Theme.mono; font-size: 13px; letter-spacing: 2px; color: Theme.gold; horizontal-alignment: center; }
             Text { text: "WHERE SHOULD THE LAUNCHER LIVE?"; font-size: 28px; font-weight: 800; letter-spacing: 2px; color: Theme.text; horizontal-alignment: center; }
             HorizontalLayout {
                 spacing: 18px;
@@ -631,12 +789,12 @@ export component AppWindow inherits Window {
                     height: 190px;
                     background: Theme.panel;
                     border-width: 1px;
-                    border-color: install-touch.has-hover ? Theme.cyan : Theme.line;
+                    border-color: install-touch.has-hover ? Theme.gold : Theme.line;
                     install-touch := TouchArea { clicked => { root.do-install(); } }
                     VerticalLayout {
                         padding: 18px;
                         spacing: 8px;
-                        Text { text: "INSTALL (RECOMMENDED)"; font-size: 18px; font-weight: 700; color: Theme.cyan; }
+                        Text { text: "INSTALL (RECOMMENDED)"; font-size: 18px; font-weight: 700; color: Theme.gold; }
                         Text {
                             text: "Copies the launcher to " + root.install-path + " and " + root.install-shortcut-text;
                             font-family: Theme.mono; font-size: 12px; color: Theme.text; wrap: word-wrap;
@@ -648,7 +806,7 @@ export component AppWindow inherits Window {
                     height: 190px;
                     background: Theme.panel;
                     border-width: 1px;
-                    border-color: portable-touch.has-hover ? Theme.cyan : Theme.line;
+                    border-color: portable-touch.has-hover ? Theme.gold : Theme.line;
                     portable-touch := TouchArea { clicked => { root.do-portable(); } }
                     VerticalLayout {
                         padding: 18px;
@@ -661,7 +819,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.setup-status != "": Text { text: root.setup-status; font-family: Theme.mono; font-size: 12px; color: Theme.crimson; horizontal-alignment: center; wrap: word-wrap; }
+            if root.setup-status != "": Text { text: root.setup-status; font-family: Theme.mono; font-size: 12px; color: Theme.flame; horizontal-alignment: center; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: center;
                 Button { text: "Not now"; clicked => { root.setup-later(); } }
@@ -677,13 +835,13 @@ export component AppWindow inherits Window {
             height: 470px;
             background: Theme.panel;
             border-width: 1px;
-            border-color: Theme.cyan;
+            border-color: Theme.gold;
             VerticalLayout {
                 padding: 22px;
                 spacing: 10px;
                 Text { text: "ABOUT"; font-size: 24px; font-weight: 700; color: Theme.text; }
                 Text {
-                    text: "Condemned 2 native PC port, launcher " + root.version + ".\nA fan port built on your PC from your own copy of the game. No game files are included or downloaded.\nThird-party licences: docs/third-party-licenses.md.";
+                    text: "BK Trilogy launcher " + root.version + ": Big Bumpin', Pocketbike Racer and Sneak King.\nAn unofficial fan-made static recompilation, built on your PC from your own copies of the games: bring your own copies (one, two or all three). No game files are included or downloaded. Not affiliated with or endorsed by the games' owners; their names and marks belong to them.\nThird-party licences: docs/third-party-licenses.md.";
                     font-family: Theme.mono; font-size: 13px; color: Theme.dim; wrap: word-wrap;
                 }
                 AboutSlint { }

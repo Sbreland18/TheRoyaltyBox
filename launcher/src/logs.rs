@@ -35,11 +35,16 @@ pub fn bundle(out: &Path, root: &Path, game_dir: Option<&Path>, diagnostic: &str
     if let Ok(profiles) = fs::read_dir(root.join("profiles")) {
         for p in profiles.flatten() {
             let profile = p.file_name().to_string_lossy().to_string();
-            for ini in ["graphics.ini", "bindings.ini", "audio.ini"] {
-                let path = p.path().join("config").join(ini);
-                if path.is_file() {
-                    add_file(&mut zip, &format!("profiles/{profile}/{ini}"), &path)?;
-                    n += 1;
+            // Each title's own config folder (and the older shared one).
+            let mut configs = vec![(String::new(), p.path().join("config"))];
+            configs.extend(crate::manifest::TITLES.iter().map(|t| (format!("{}/", t.id), p.path().join(t.id).join("config"))));
+            for (sub, dir) in configs {
+                for ini in ["graphics.ini", "bindings.ini", "audio.ini"] {
+                    let path = dir.join(ini);
+                    if path.is_file() {
+                        add_file(&mut zip, &format!("profiles/{profile}/{sub}{ini}"), &path)?;
+                        n += 1;
+                    }
                 }
             }
             let mods = p.path().join("mods.txt");
@@ -65,7 +70,7 @@ pub fn bundle(out: &Path, root: &Path, game_dir: Option<&Path>, diagnostic: &str
 /// Where the bundle goes: the user's Desktop, else the data folder.
 pub fn default_target(root: &Path) -> PathBuf {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let name = format!("Condemned2-logs-{stamp}.zip");
+    let name = format!("BKTrilogy-logs-{stamp}.zip");
     std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Desktop")).filter(|d| d.is_dir()).unwrap_or_else(|| root.to_path_buf()).join(name)
 }
 
@@ -83,18 +88,21 @@ mod tests {
         fs::create_dir_all(p.join("config")).unwrap();
         fs::create_dir_all(p.join("saves")).unwrap();
         fs::write(p.join("config").join("graphics.ini"), b"Preset = high").unwrap();
+        fs::create_dir_all(p.join("sneakking").join("config")).unwrap();
+        fs::write(p.join("sneakking").join("config").join("graphics.ini"), b"Preset = ultra").unwrap();
         fs::write(p.join("saves").join("slot1.sav"), b"secret progress").unwrap();
         let game = root.join("game");
         fs::create_dir_all(&game).unwrap();
-        fs::write(game.join("Condemned2-crash.dmp"), b"dump").unwrap();
+        fs::write(game.join("SneakKingRecomp-crash.dmp"), b"dump").unwrap();
         let out = root.join("bundle.zip");
-        assert_eq!(bundle(&out, &root, Some(&game), "GPU: test").unwrap(), 4);
+        assert_eq!(bundle(&out, &root, Some(&game), "GPU: test").unwrap(), 5);
         let mut z = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
         let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).collect();
         assert!(names.contains(&"diagnostic.txt".to_string()));
         assert!(names.contains(&"logs/build-1.log".to_string()));
+        assert!(names.contains(&"profiles/Default/sneakking/graphics.ini".to_string()));
         assert!(names.contains(&"profiles/Default/graphics.ini".to_string()));
-        assert!(names.contains(&"crash/Condemned2-crash.dmp".to_string()));
+        assert!(names.contains(&"crash/SneakKingRecomp-crash.dmp".to_string()));
         assert!(!names.iter().any(|n| n.contains("sav")), "{names:?}");
     }
 }

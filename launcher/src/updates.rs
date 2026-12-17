@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const DEFAULT_REMOTE: &str = "https://github.com/Sbreland18/Condemned2-port.git";
+pub const DEFAULT_REMOTE: &str = "https://github.com/Sbreland18/TheRoyaltyBox.git";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Channel {

@@ -8,13 +8,13 @@
 //!
 //! The file is rewritten only while Steam is closed (Steam rewrites it from memory on exit),
 //! and the old one is kept beside it as `shortcuts.vdf.bktrilogy-backup-<seconds>`. The other
-//! shortcuts are kept byte for byte; a shortcut already named "Condemned 2" is replaced.
+//! shortcuts are kept byte for byte; a shortcut already named "BK Trilogy" is replaced.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const APP_NAME: &str = "Condemned 2";
+pub const APP_NAME: &str = "BK Trilogy";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -145,7 +145,7 @@ pub fn shortcut(launcher: &Path, icon: &Path) -> Vec<(String, Value)> {
     ]
 }
 
-/// Adds (or replaces) the Condemned 2 shortcut in `vdf`, keeping a backup. Returns the backup.
+/// Adds (or replaces) the BK Trilogy shortcut in `vdf`, keeping a backup. Returns the backup.
 pub fn add_to(vdf: &Path, launcher: &Path, icon: &Path) -> io::Result<Option<PathBuf>> {
     let old = if vdf.is_file() { fs::read(vdf)? } else { Vec::new() };
     let mut list = parse(&old)?;

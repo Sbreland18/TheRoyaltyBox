@@ -1,22 +1,23 @@
-//! Step 2, Locate Evidence: finds the player's own copy of Condemned 2 and checks it against
-//! the manifest (manifest.rs) with SHA-256. Reads three kinds of copy:
+//! Add Discs: finds the player's own copies of the three titles, tells which title each one is
+//! (by its default.xex: size, then SHA-256) and checks it against that title's manifest
+//! (manifest.rs). Any 1, 2 or all 3 titles may be there. Reads three kinds of copy:
 //!
-//! * a Games on Demand package: `534507EF\00007000\<header>` plus `<header>.data\Data0000...`.
+//! * a Games on Demand package: `<title id>\00007000\<header>` plus `<header>.data\Data0000...`.
 //!   It is read in place: the data files hold the disc's game partition in 0xCC000-byte runs
 //!   between 0x1000-byte hash blocks, the layout tools/god2iso.py turns into an image;
-//! * a disc image (`.iso`): the bare game partition as god2iso.py writes it, or a full
-//!   XGD1/2/3 disc with the partition further in;
+//! * a disc image (`.iso`): the bare game partition as god2iso.py writes it (Sneak King's
+//!   rebuilt image), or a full XGD1/2/3 disc with the partition further in (Big Bumpin' and
+//!   Pocketbike Racer's hybrid discs: the Xbox 360 partition at 0x18300000);
 //! * an extracted folder holding `default.xex` and the archives.
 //!
 //! Nothing is written: the copy is only read. Nothing leaves the PC.
 
-use crate::manifest::{self, DumpFile};
+use crate::manifest::{self, DumpFile, TITLES, Title};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-pub const TITLE_ID: &str = "534507EF";
 const SECTOR: u64 = 2048;
 const GDF_MAGIC: &[u8; 20] = b"MICROSOFT*XBOX*MEDIA";
 /// Where the game partition may start: god2iso's bare partition, then XGD2, XGD1, XGD3 discs.
@@ -48,16 +49,27 @@ pub struct Candidate {
     /// GOD: the header file; ISO: the image; folder: the folder.
     pub path: PathBuf,
     pub size: u64,
+    /// Which of the three it is, by its default.xex; None when it is none of them.
+    pub title: Option<&'static Title>,
 }
 
-/// What a path the player picked is, if it is a copy at all.
+impl Candidate {
+    fn new(kind: Kind, path: &Path, size: u64) -> Candidate {
+        let mut c = Candidate { kind, path: path.into(), size, title: None };
+        c.title = identify(&c);
+        c
+    }
+}
+
+/// What a path the player picked is, if it is a copy at all, and which title it holds.
 pub fn classify(path: &Path) -> Option<Candidate> {
     if path.is_dir() {
         if path.join(manifest::XEX).is_file() {
-            return Some(Candidate { kind: Kind::Folder, path: path.into(), size: dir_size(path) });
+            return Some(Candidate::new(Kind::Folder, path, dir_size(path)));
         }
-        // 534507EF, its 00007000, or the .data folder: find the header next to the data.
-        let mut dirs = vec![path.to_path_buf(), path.join("00007000"), path.join(TITLE_ID).join("00007000")];
+        // A title ID folder, its 00007000, or the .data folder: find the header next to the data.
+        let mut dirs = vec![path.to_path_buf(), path.join("00007000")];
+        dirs.extend(TITLES.iter().map(|t| path.join(t.title_id).join("00007000")));
         if let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
             if let Some(header) = name.strip_suffix(".data") {
                 return classify(&parent.join(header));
@@ -79,18 +91,41 @@ pub fn classify(path: &Path) -> Option<Candidate> {
     }
     if god_data_dir(path).is_dir() {
         let size = god_parts(path).iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
-        return Some(Candidate { kind: Kind::God, path: path.into(), size });
+        return Some(Candidate::new(Kind::God, path, size));
     }
     let is_iso = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("iso"));
     if is_iso {
         let size = path.metadata().ok()?.len();
-        return Some(Candidate { kind: Kind::Iso, path: path.into(), size });
+        return Some(Candidate::new(Kind::Iso, path, size));
     }
     None
 }
 
-fn xex_size() -> u64 {
-    manifest::FILES.iter().find(|f| f.path == manifest::XEX).map_or(0, |f| f.size)
+/// Which of the three titles a copy holds (None: none of them, or it could not be read). The
+/// size of its default.xex picks the title; the SHA-256 confirms it.
+pub fn identify(c: &Candidate) -> Option<&'static Title> {
+    let mut h = Sha256::new();
+    let mut sink = |b: &[u8]| {
+        h.update(b);
+        true
+    };
+    let title = match c.kind {
+        Kind::Folder => {
+            let xex = c.path.join(manifest::XEX);
+            let size = xex.metadata().ok()?.len();
+            let title = TITLES.iter().find(|t| t.xex().size == size)?;
+            hash_file(&xex, &mut sink).ok()?;
+            title
+        }
+        _ => {
+            let mut p = Partition::open(c).ok()?;
+            let entry = p.entries().ok()?.into_iter().find(|e| e.path.eq_ignore_ascii_case(manifest::XEX))?;
+            let title = TITLES.iter().find(|t| t.xex().size == entry.size)?;
+            p.read_file(&entry, &mut sink).ok()?;
+            title
+        }
+    };
+    hex_eq(&h.finalize(), title.xex().sha256).then_some(title)
 }
 
 fn god_data_dir(header: &Path) -> PathBuf {
@@ -144,10 +179,10 @@ fn scan_dir(dir: &Path, depth: u32, found: &mut Vec<Candidate>) {
                 continue;
             }
             // Another game's extracted folder has a default.xex too: the search lists only
-            // folders whose default.xex has Condemned 2's size (Browse takes any).
+            // folders whose default.xex has one of the three titles' sizes (Browse takes any).
             let xex = p.join(manifest::XEX);
-            let bk_xex = xex.metadata().is_ok_and(|m| m.len() == xex_size());
-            if name.eq_ignore_ascii_case(TITLE_ID) || bk_xex {
+            let bk_xex = xex.metadata().is_ok_and(|m| TITLES.iter().any(|t| t.xex().size == m.len()));
+            if TITLES.iter().any(|t| name.eq_ignore_ascii_case(t.title_id)) || bk_xex {
                 if let Some(c) = classify(&p) {
                     found.push(c);
                     continue;
@@ -156,8 +191,8 @@ fn scan_dir(dir: &Path, depth: u32, found: &mut Vec<Candidate>) {
             if depth > 0 {
                 scan_dir(&p, depth - 1, found);
             }
-        } else if name.ends_with(".iso") && entry.metadata().is_ok_and(|m| m.len() >= manifest::total_size()) {
-            // An image smaller than the game's files cannot hold them (another game's disc).
+        } else if name.ends_with(".iso") && entry.metadata().is_ok_and(|m| m.len() >= manifest::smallest_total()) {
+            // An image smaller than the smallest title's files holds none of them (another game's disc).
             if let Some(c) = classify(&p) {
                 found.push(c);
             }
@@ -366,30 +401,28 @@ pub struct Verdict {
     pub files: Vec<FileResult>,
     pub error: Option<String>,
     pub cancelled: bool,
+    /// How many files the title's manifest lists.
+    pub expected: usize,
 }
 
 impl Verdict {
     pub fn ok(&self) -> bool {
-        // An empty manifest (no title's files recorded yet) verifies nothing, so it never passes.
-        !manifest::FILES.is_empty()
-            && self.error.is_none() && !self.cancelled && self.files.len() == manifest::FILES.len() && self.files.iter().all(|f| f.state == FileState::Match)
+        // An empty manifest verifies nothing, so it never passes.
+        self.expected > 0 && self.error.is_none() && !self.cancelled && self.files.len() == self.expected && self.files.iter().all(|f| f.state == FileState::Match)
     }
 }
 
 /// Progress: (bytes hashed, bytes in all, the file being hashed). Return false to stop.
 pub type Progress<'a> = dyn FnMut(u64, u64, &str) -> bool + 'a;
 
-/// Checks every file of the manifest: present, the right size, the right SHA-256.
+/// Checks every file of `title`'s manifest: present, the right size, the right SHA-256.
 /// `default.xex` goes first, so a wrong game is refused in a moment.
-pub fn verify(candidate: &Candidate, progress: &mut Progress) -> Verdict {
-    let mut verdict = Verdict::default();
-    let total = manifest::total_size();
+pub fn verify(candidate: &Candidate, title: &Title, progress: &mut Progress) -> Verdict {
+    let mut verdict = Verdict { expected: title.files.len(), ..Verdict::default() };
+    let total = title.total_size();
     let mut done = 0u64;
-    let order: Vec<&DumpFile> = manifest::FILES
-        .iter()
-        .filter(|f| f.path == manifest::XEX)
-        .chain(manifest::FILES.iter().filter(|f| f.path != manifest::XEX))
-        .collect();
+    let order: Vec<&DumpFile> =
+        title.files.iter().filter(|f| f.path == manifest::XEX).chain(title.files.iter().filter(|f| f.path != manifest::XEX)).collect();
 
     let mut partition = None;
     let mut entries = Vec::new();
@@ -447,8 +480,8 @@ pub fn verify(candidate: &Candidate, progress: &mut Progress) -> Verdict {
         verdict.files.push(FileResult { path: want.path, state });
         if n == 0 && state != FileState::Match {
             verdict.error = Some(match state {
-                FileState::Missing => "no default.xex: this is not Condemned 2".into(),
-                _ => "default.xex does not match Condemned 2's (title 534507EF, the retail release)".into(),
+                FileState::Missing => format!("no default.xex: this is not {}", title.name),
+                _ => format!("default.xex does not match {}'s (title {}, the retail release)", title.name, title.title_id),
             });
             return verdict;
         }
@@ -456,7 +489,7 @@ pub fn verify(candidate: &Candidate, progress: &mut Progress) -> Verdict {
     verdict
 }
 
-fn hash_file(path: &Path, sink: &mut impl FnMut(&[u8]) -> bool) -> io::Result<()> {
+fn hash_file(path: &Path, sink: &mut dyn FnMut(&[u8]) -> bool) -> io::Result<()> {
     let mut f = File::open(path)?;
     let mut buf = vec![0u8; 4 << 20];
     loop {
@@ -490,26 +523,14 @@ mod tests {
     }
 
     #[test]
-    fn manifest_entries_are_well_formed() {
-        // Every entry recorded from docs/phase0.md has a 64-digit SHA-256 and a relative path;
-        // default.xex is listed once whenever the list is filled in.
-        for f in manifest::FILES {
-            assert_eq!(f.sha256.len(), 64, "{}", f.path);
-            assert!(f.sha256.chars().all(|c| c.is_ascii_hexdigit()), "{}", f.path);
-            assert!(!f.path.starts_with('/') && !f.path.contains('\\'), "{}", f.path);
-        }
-        let xex = manifest::FILES.iter().filter(|f| f.path == manifest::XEX).count();
-        assert!(manifest::FILES.is_empty() || xex == 1);
-    }
-
-    #[test]
     fn small_iso_is_not_a_game() {
         let dir = temp("small_iso");
         let iso = dir.join("x.iso");
         std::fs::write(&iso, vec![0u8; 0x20000]).unwrap();
         let c = classify(&iso).unwrap();
         assert_eq!(c.kind, Kind::Iso);
-        let v = verify(&c, &mut |_, _, _| true);
+        assert!(c.title.is_none());
+        let v = verify(&c, &TITLES[2], &mut |_, _, _| true);
         assert!(!v.ok() && v.error.unwrap().contains("no Xbox 360 game partition"));
     }
 
@@ -519,11 +540,13 @@ mod tests {
         std::fs::write(dir.join("default.xex"), b"not the game").unwrap();
         let c = classify(&dir).unwrap();
         assert_eq!(c.kind, Kind::Folder);
-        let v = verify(&c, &mut |_, _, _| true);
-        assert!(!v.ok());
-        if !manifest::FILES.is_empty() {
+        assert!(c.title.is_none(), "not one of the three");
+        for t in &TITLES {
+            let v = verify(&c, t, &mut |_, _, _| true);
+            assert!(!v.ok());
             assert_eq!(v.files.len(), 1);
             assert_eq!(v.files[0].state, FileState::WrongSize);
+            assert!(v.error.unwrap().contains(t.name));
         }
         // The search leaves another game's folder out.
         assert!(scan(&[dir.parent().unwrap().join("bk_launcher_test_wrong_folder")], 1).is_empty());
@@ -536,11 +559,11 @@ mod tests {
     #[test]
     fn god_layout_is_found_from_any_of_its_folders() {
         let dir = temp("god_layout");
-        let content = dir.join(TITLE_ID).join("00007000");
+        let content = dir.join(TITLES[2].title_id).join("00007000");
         std::fs::create_dir_all(content.join("ABCDEF.data")).unwrap();
         std::fs::write(content.join("ABCDEF"), vec![0u8; 0x400]).unwrap();
         std::fs::write(content.join("ABCDEF.data").join("Data0000"), vec![0u8; 0x3000]).unwrap();
-        for p in [dir.join(TITLE_ID), content.clone(), content.join("ABCDEF.data"), content.join("ABCDEF")] {
+        for p in [dir.join(TITLES[2].title_id), content.clone(), content.join("ABCDEF.data"), content.join("ABCDEF")] {
             let c = classify(&p).unwrap_or_else(|| panic!("{p:?}"));
             assert_eq!(c.kind, Kind::God);
             assert_eq!(c.path, content.join("ABCDEF"));
@@ -571,7 +594,9 @@ mod tests {
     }
 
     /// The owner's real copies, when BK_DUMP_DIR names the repository's source/ folder
-    /// (git-ignored): the GOD package, god2iso's image and the extracted files all pass.
+    /// (git-ignored): each title's extracted files (source/<title>/game) are told apart and pass.
+    /// BK_ISO_DIR, when set, names a folder of the owner's disc images: each is identified and
+    /// verified in place (the hybrid discs at 0x18300000, Sneak King's rebuilt image at 0).
     #[test]
     fn owners_copies_verify() {
         let Ok(dir) = std::env::var("BK_DUMP_DIR") else {
@@ -579,12 +604,23 @@ mod tests {
             return;
         };
         let dir = PathBuf::from(dir);
-        for (path, kind) in [(dir.join("god"), Kind::God), (dir.join("game.iso"), Kind::Iso), (dir.join("game"), Kind::Folder)] {
-            let c = scan(&[path.clone()], 3).into_iter().next().or_else(|| classify(&path)).unwrap_or_else(|| panic!("{path:?}"));
-            assert_eq!(c.kind, kind);
+        let mut copies: Vec<Candidate> = Vec::new();
+        for t in &TITLES {
+            let c = classify(&dir.join(t.id).join("game")).unwrap_or_else(|| panic!("{}", t.id));
+            assert_eq!(c.kind, Kind::Folder);
+            assert_eq!(c.title.map(|x| x.id), Some(t.id));
+            copies.push(c);
+        }
+        if let Ok(isos) = std::env::var("BK_ISO_DIR") {
+            let found = scan(&[PathBuf::from(isos)], 0);
+            assert!(found.iter().all(|c| c.kind == Kind::Iso && c.title.is_some()), "{found:?}");
+            copies.extend(found);
+        }
+        for c in copies {
+            let title = c.title.unwrap();
             let start = std::time::Instant::now();
-            let v = verify(&c, &mut |_, _, _| true);
-            eprintln!("{:?} {:?}: {:?} in {:.1} s", kind, c.path, v.error, start.elapsed().as_secs_f64());
+            let v = verify(&c, title, &mut |_, _, _| true);
+            eprintln!("{} {:?} {:?}: {:?} in {:.1} s", title.id, c.kind, c.path, v.error, start.elapsed().as_secs_f64());
             assert!(v.ok(), "{v:?}");
         }
     }
