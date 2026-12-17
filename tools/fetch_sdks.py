@@ -262,6 +262,19 @@ SDKS = [
             ('Lib/x64/NRC_D3D12.lib', '4c228e6fb85765129c8465fcc9e217e89bff4b51afa1062c8d57a78af499da34'),
         ],
     },
+    {
+        # appimagetool 1.9.1 (numbered release, never "continuous"): packs the Linux launcher into an
+        # AppImage (launcher/packaging/linux/make-appimage.sh, APPIMAGETOOL=tools/appimagetool/...).
+        # Linux only; only the type2 runtime it embeds ships inside the AppImage. MIT for both.
+        'name': 'appimagetool 1.9.1',
+        'base': 'https://github.com/AppImage/appimagetool/releases/download/1.9.1/',
+        'dest': 'tools/appimagetool',
+        'files': [
+            ('appimagetool-x86_64.AppImage', 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0'),
+        ],
+        'linux_only': True,
+        'executable': True,
+    },
 ]
 
 
@@ -684,6 +697,8 @@ def fetch_sdk(sdk, check, cache):
                 download(sdk['base'] + rel, tmp)
             if not install(tmp, path, rel, digest):
                 bad += 1
+            elif sdk.get('executable'):
+                os.chmod(path, 0o755)
     finally:
         if archive is not None and os.path.exists(archive):
             os.remove(archive)
@@ -700,11 +715,15 @@ def main():
     if args.self_test:
         return self_test()
     failed = []  # names of the SDKs and trees with a problem
-    skipped = []  # Windows-only archives (CUDA's windows-x86_64 redist) on another OS
+    skipped = []  # SDKs for another OS (CUDA's windows-x86_64 redist; appimagetool on Windows)
     for sdk in SDKS:
         print(sdk['name'])
         if os.name != 'nt' and 'windows-x86_64' in sdk.get('archive', ''):
             print('  skipped  (Windows only)')
+            skipped.append(sdk['name'])
+            continue
+        if os.name == 'nt' and sdk.get('linux_only'):
+            print('  skipped  (Linux only)')
             skipped.append(sdk['name'])
             continue
         try:
@@ -727,7 +746,7 @@ def main():
             failed.append(tree['name'])
     total = len(SDKS) + len(TREES) - len(skipped)
     print('\n%d of %d SDKs and source trees in place%s' % (total - len(failed), total,
-          ' (%d Windows-only skipped)' % len(skipped) if skipped else ''))
+          ' (%d for another OS skipped)' % len(skipped) if skipped else ''))
     for name in failed:
         print('  not in place: ' + name)
     return 1 if failed else 0

@@ -376,4 +376,4 @@ repositories.
 
 | Tool | Version | SHA-256 | Licence | Use |
 |---|---|---|---|---|
-| appimagetool (`appimagetool-x86_64.AppImage`, GitHub release 1.9.1, not "continuous") | 1.9.1 | ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 | MIT; the type2 runtime it embeds in the AppImage is MIT | Made `Condemned2Launcher-x86_64.AppImage` for v0.1.0 (owner approved the download, 2026-12-14), in the coordinator's cloud Linux container |
+| appimagetool (`appimagetool-x86_64.AppImage`, GitHub release 1.9.1, not "continuous") | 1.9.1 | ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 | MIT; the type2 runtime it embeds in the AppImage is MIT | Pinned in `tools/fetch_sdks.py` (Linux only, `tools/appimagetool/`). Makes `BKTrilogyLauncher-x86_64.AppImage` (owner approved the download for this project, 2026-12-17), in the cloud Linux container |
