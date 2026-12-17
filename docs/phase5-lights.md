@@ -365,7 +365,36 @@ Shadows on, sun strength automatic, GPU ms a frame over each run:
 * **What would fix it:** keep shadow casters that are off-screen, for example the static cache
   keeping alpha-tested foliage (it keeps opaque draws only), or a capture wider than the view.
 
+## Round 61: off-screen shadow casters, scoped
+
+Not built this round. The static cache keeps opaque draws only; Sneak King's canopy is truly
+alpha-tested, so keeping it is more than a change of filter.
+
+* **Draw counts** in Sneak King's first level, per frame:
+  * 112-237 draws in all;
+  * 93-218 of them alpha-tested with an opaque texture (already kept as opaque);
+  * about 19 truly alpha-tested (the foliage).
+* **Why the cache cannot keep foliage as it is:**
+  * A shadow ray's alpha test (`Occluder`) finds the hit draw's UVs and texture through the
+    hit table. The table indexes the frame's own vertex buffer (`g_Vertices`), so a kept
+    chunk's vertices cannot be sampled.
+  * A kept chunk with no alpha test would shadow its leaf cards as solid quads.
+* **What it needs:**
+  1. Alpha-tested chunks:
+     * their own BLAS, non-opaque, mask 2, built once like the opaque chunks;
+     * their vertices kept with their UVs (the captured format already holds TEXCOORD0);
+     * their draws' texture and sampler indices.
+  2. A second vertex buffer and a small table for those chunks in the shadow shaders.
+     `Prim()` and `FindDraw()` read from it when an instance ID marks a kept chunk (a high bit
+     in the geometry table).
+  3. Keeping a draw's texture alive while its chunk is kept (or dropping the chunk when the
+     texture cache frees it), so a reused bindless index is never sampled.
+  4. A bound: only alpha-tested draws whose bounds lie within a few hundred units of the eye,
+     at most about 64 draws (a few MB at Sneak King's sizes), oldest first out.
+* **Expected cost:** a BLAS build per new kept chunk, as the opaque cache, and one more any-hit
+  path in the shadow traces. Measure it on the gate's route against round 60's soft run.
+
 ## Next
 
-* **Off-screen shadow casters:** the canopy at Sneak King's forest gate (round 60).
+* **Off-screen shadow casters:** the canopy at Sneak King's forest gate (round 60; the design in round 61).
 * **Spot lights** in Big Bumpin' and Sneak King: find a scene that has one.

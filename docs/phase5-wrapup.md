@@ -40,7 +40,7 @@ hardware.
 | NTC `.ntc` + BC7 (D3D12, Vulkan) | shared | shared | done (one texture, both backends) | phase5-photo-markers-neural.md |
 | SM 6.10 LinAlg: compile, gated self-test | done: compiles; driver has no tier | done | done | phase5-photo-markers-neural.md |
 | Photo Mode: frozen world, audio, HUD, DOF | done (frame clock held) | done (keeps drawing while frozen) | done (frame clock held; "Missions" hides) | phase5-photo-markers-neural.md, round 60 |
-| Photo Mode: free camera, FOV | done | open: the track keeps the player's view (round 60 notes) | done | phase5-photo-markers-neural.md, round 60 |
+| Photo Mode: free camera, FOV | done | done (round 61) | done | phase5-photo-markers-neural.md, rounds 60-61 |
 | GPU debug markers (D3D12) | done for RT; a few game uploads at start | done for RT | done for RT | phase5-photo-markers-neural.md |
 | GPU debug markers (Vulkan) | open | open | open | |
 | Tiers, presets, `--simulate-gpu` | shared | shared | shared | `graphics_preset.cpp` |
@@ -51,7 +51,6 @@ hardware.
 
 ## Open items
 
-* Pocketbike Racer's free camera: the level renderer's camera source (round 60 notes).
 * Off-screen shadow casters, for example Sneak King's canopy at the forest gate.
 * Per-texel opacity micromaps (scope in phase5-photo-markers-neural.md).
 * ReSTIR DI for Big Bumpin's arenas.

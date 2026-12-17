@@ -66,22 +66,30 @@ Racer race. The sun's soft shadows are in [phase5-lights.md](phase5-lights.md), 
     zero step and does not wait. Photo Mode sets that word for the call (hash-gated).
   * Frames now go on at about 120 fps while frozen, and the HUD and depth of field toggles
     show at once.
-* **Pocketbike Racer: no free camera yet.** I tried replacing the view between `SetView` and
-  `SetProjection` in `sub_821D00E0`, with the water reflection mirrored to match. The log
-  showed the free camera moving, turning and zooming. On screen only the objects followed (the
-  tyre stacks). The track and the buildings kept the player's view.
-  * Nothing else calls SetView or SetProjection. So the level renderer takes its matrices
-    from the camera object, or from a copy of its own.
-  * Next step: map that camera object (view at +8, projection at +284 of `sub_821D00E0`'s r4)
-    and where the level renderer reads it.
-  * Notes for that work:
-    * This world is in metres, and its y points down: the race camera's up axis is
-      (0, -1, 0).
-    * The water reflection's camera is the race camera mirrored in the water's plane with its
-      right axis negated, so its determinant is +1.
-    * `sub_821D00E0` uses view and projection before it returns.
-  * Pocketbike Racer keeps the player's view in Photo Mode, as before. It logs that its
-    camera is not hooked.
+* **Pocketbike Racer: no free camera yet (round 60; done in round 61, below).** Replacing the
+  view between `SetView` and `SetProjection` in `sub_821D00E0` moved only the objects (the tyre
+  stacks); the track and the buildings kept the player's view.
+
+### Round 61: Pocketbike Racer's free camera
+
+* **Where the level takes its camera.** `sub_821D00E0(world_view r3, camera r4)` is called
+  once per object. Its r3 is the object's world-view, a 4x3 its caller built with the camera's
+  view. The function multiplies it by the camera's projection (+284) and writes the product to
+  vertex shader constant c4 (`sub_821BF718(4, ...)`). The level's draws use c4 alone. The
+  objects drawn through effects instead get the world (the world-view times the camera's
+  inverse view, at `[camera+56]+32`) and SetView's copy of the view (`camera+8`, also a 4x3).
+* **The hook** (`patches/pocketbikeracer/scene_camera.cpp`, hash-gated). For each perspective
+  call in Photo Mode, the free camera's view is written into the camera for that call:
+  * the world-view becomes world × free view;
+  * the camera's view, inverse view and (with the zoom) projection become the free camera's;
+  * all of them are put back once the call returns.
+  * The water reflection's camera (up +y in this y-down world) gets the free view mirrored in
+    the water's plane.
+* **World scale.** This world is in metres. `Port::Photo::SetWorldScale(0.0254)` scales the
+  free camera's speed (to about 4 m/s) and its reach from the player.
+* **Checked** with F9, W held 1.5 s, the mouse moved 400 px, = four times, Y and B. The
+  track, the buildings, the sky and the objects all move, turn and zoom together. The HUD
+  hides and comes back, and on leaving, the view is the race camera's again.
 
 ## GPU debug markers (62ab7b4)
 
