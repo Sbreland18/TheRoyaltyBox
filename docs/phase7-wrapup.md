@@ -1,4 +1,4 @@
-# Phase 7 wrap-up so far (2026-12-17, rounds 65-66)
+# Phase 7 wrap-up so far (2026-12-17, rounds 65-67)
 
 This page lists each CLAUDE.md §11 item for each title, its state after round 65, and where to
 find it. It also covers the items carried from earlier phases that round 65 closed. Phase 7 is
@@ -35,8 +35,10 @@ Menu, Desktop or Steam.
 | Save All Logs (launcher + each game's log) | done | done | done | review, round 64 |
 | Updates: Stable / Nightly, read-only for a dev checkout | shared | shared | shared | review, round 64 |
 | Web download page (`launcher/web/`) | done (tile) | done (tile) | done (tile) | review, round 64 |
+| Launcher version 0.1.0 (Cargo, About, download page) | shared | shared | shared | round 67, below |
 | Windows release package + SHA256SUMS (local, scratch) | shared | shared | shared | below |
-| Linux builder and `.AppImage` | open | open | open | no Linux machine here |
+| Linux `.AppImage` of the launcher | shared | shared | shared | cloud container, round 67 |
+| Linux builder building a game | open | open | open | not run on Linux yet |
 | Tag `v0.1.0`, publish | open | open | open | the owner's step |
 
 ## Carried items × titles (round 65)
@@ -86,6 +88,24 @@ on the Ray Tracing page. With the scratch settings (no traced effect on) it show
 the reason "Needs a ray-traced effect on". Pocketbike Racer's pause menu now reads RESUME / OPTIONS /
 ACHIEVEMENTS / PC SETTINGS / MAIN MENU, so scripted routes need one more RIGHT than in round 59.
 
+## Version 0.1.0 (round 67)
+
+The launcher is version 0.1.0, the first release. That version is set in `launcher/Cargo.toml`
+and `Cargo.lock` (changed with cargo). The About screen and the launcher log read it from Cargo.
+The download page states it (`<span id="version">`), and a cargo test fails if the page and
+Cargo.toml disagree. The AppImage script's comment names v0.1.0 too.
+
+The stable package was rebuilt in a scratch folder at this version, and `sha256sum -c SHA256SUMS`
+passed. The packaged exe was started once from scratch folders, with scratch shortcut and data
+folders. It logged "BK Trilogy launcher 0.1.0 started", and its About screen reads v0.1.0.
+
+## Linux AppImage (round 67)
+
+`BKTrilogyLauncher-x86_64.AppImage` was built in the coordinator's cloud Linux container, not on
+this PC. It used appimagetool 1.9.1, pinned by SHA-256 in `tools/fetch_sdks.py` (main 5fd7da6;
+the owner approved that download). It was then started under Xvfb as the smoke test. The cloud
+container is the only place it was run.
+
 ## Release package (round 65)
 
 `py -I launcher/tools/package.py --channel stable --out <scratch>` builds the launcher
@@ -105,8 +125,9 @@ whole Windows download. Nothing was tagged, uploaded or signed.
 
 ## Not done
 
-* Linux: the builder's Linux path and the `.AppImage` (with its `Xvfb` smoke test) were not
-  built or run. There is no Linux machine, WSL or Steam Deck here.
+* Linux: the launcher's `.AppImage` was built and started (see "Linux AppImage" above), but no
+  game has been built through the builder's Linux path. There is no Linux machine, WSL or Steam
+  Deck here with a disc.
 * `v0.1.0`: no tag, release, upload or signing. These wait for the owner.
 * The new prompt identities were checked against the package data and in the unit test, not on
   screen. Big Bumpin's LB / RB / LT / RT appear only in the hidden online lobby. A screen with
@@ -116,9 +137,8 @@ whole Windows download. Nothing was tagged, uploaded or signed.
 
 ## Questions for the owner
 
-1. Round 65 and 66 commits are local on `phase5` (the first four were pushed on your approval).
-   Push the rest to `origin/phase5`?
+1. The round 65, 66 and 67 commits are local on `phase5` (you chose "Not yet" for the round 65
+   one). Push them to `origin/phase5` when you are ready?
 2. Is a launcher-only Windows package the release you want? The games are built on each
    player's PC from their own discs.
-3. The Linux `.AppImage` is to be built in the cloud container (coordinator's plan); nothing is
-   needed from this PC for it.
+3. Tag and publish `v0.1.0` (the GitHub release, the download page, any signing) stay your step.

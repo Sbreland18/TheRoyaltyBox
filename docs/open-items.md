@@ -103,3 +103,13 @@
 * The company idents' scripts (`DATA/FRONTEND/SPLASH_PUB.TXT`, `SPLASH_DEV.TXT`) are one MOVIE and a
   ONE_WAY_JUMP to the next screen when it ends, with no CONTROL_ACTION. That confirms they are
   unskippable in the game itself.
+
+## Closed in round 67 (2026-12-17)
+
+* The launcher version is 0.1.0 for the first release (Cargo.toml / Cargo.lock, About screen, log,
+  download page, AppImage script). A cargo test keeps the download page in step with Cargo.toml.
+* The Linux AppImage of the launcher was built in the cloud container with appimagetool 1.9.1,
+  pinned in `tools/fetch_sdks.py`, and smoke-tested there under Xvfb (main 5fd7da6). A game
+  built through the builder's Linux path is still unchecked.
+* PC Settings rows were checked on screen in round 66: every page and row, from the options menu
+  and the pause menu of all three games. That includes "Off-screen foliage" (docs/phase7-wrapup.md).
