@@ -31,7 +31,9 @@
 // Identity, the --dump-textures names) are listed in button_glyphs.cpp (kKnown), so nothing of
 // the games' is needed: the PlayStation version is drawn entirely here, in the image's style
 // (ball size, rim, gloss or flat), with the symbol in place of the letter (MatchKnown, Known).
-// No Y, shoulder or trigger image was uploaded on those screens.
+// Round 65 added the Y balls of Big Bumpin' and Sneak King, Sneak King's X, and Big Bumpin's LB,
+// RB, LT and RT tabs (its online lobby), their identities read from the packages' own texture
+// data. Sneak King and Pocketbike Racer have no shoulder or trigger prompt images.
 
 #include "material_overrides.h"
 #include "rhi.h"
@@ -55,7 +57,9 @@ public:
     {
         FaceA, FaceB, FaceX, FaceY, // 40 x 40 balls
         HaloB, HaloX,               // 64 x 64 focused balls in a glow
-        Trigger                     // RT_in / RT_out
+        Trigger,                    // RT_in / RT_out
+        ShoulderL, ShoulderR,       // 64 x 32 tabs (Big Bumpin' LB / RB) -> L1 / R1
+        TriggerL, TriggerR          // 32 x 64 tabs (Big Bumpin' LT / RT) -> L2 / R2
     };
     struct Image
     {

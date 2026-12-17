@@ -906,14 +906,14 @@ namespace
             return true;
         }
 
+        // Inside a frame as on D3D12 (one-off resolves the title's CPU reads, such as Big Bumpin's
+        // Create Character save thumbnail): the frame so far is submitted with the copy and
+        // waited for, then its command buffer is reopened and the frame goes on (SplitFrame).
+        bool CanReadTextureInFrame() const override { return true; }
+
         bool ReadTexture(Rhi::Texture& texture, std::vector<uint8_t>& rgba) override
         {
             auto& t = static_cast<VulkanTexture&>(texture);
-            if (m_open)
-            {
-                LOG_GPU(ERROR, "Vulkan: ReadTexture called inside a frame (only between frames)");
-                return false;
-            }
             if (Rhi::IsBlockCompressed(t.desc.format) || t.desc.depth_stencil)
             {
                 LOG_GPU(ERROR, "Vulkan: ReadTexture of a %s texture is not supported", t.desc.depth_stencil ? "depth" : "compressed");
@@ -932,13 +932,23 @@ namespace
             VmaAllocationInfo info{};
             if (!Check(vmaCreateBuffer(m_allocator, &bi, &ai, &buffer, &allocation, &info), "vmaCreateBuffer (read-back)"))
                 return false;
-            bool ok = OneTimeCommands([&](VkCommandBuffer cb) {
+            auto record = [&](VkCommandBuffer cb) {
                 UseOn(cb, t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
                 VkBufferImageCopy region{};
                 region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                 region.imageExtent = {t.desc.width, t.desc.height, 1};
                 vkCmdCopyImageToBuffer(cb, t.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
-            });
+                VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+                b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+                b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                b.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+                b.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+                VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                di.memoryBarrierCount = 1;
+                di.pMemoryBarriers = &b;
+                vkCmdPipelineBarrier2(cb, &di);
+            };
+            const bool ok = m_open ? SplitFrame(record) : OneTimeCommands(record);
             if (ok)
             {
                 vmaInvalidateAllocation(m_allocator, allocation, 0, VK_WHOLE_SIZE);
@@ -1040,6 +1050,7 @@ namespace
             VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
             label.pLabelName = name;
             vkCmdBeginDebugUtilsLabelEXT(m_frames[m_frame_slot].commands, &label);
+            m_labels.emplace_back(name); // reopened after a split
         }
 
         void PopMarker() override
@@ -1047,6 +1058,8 @@ namespace
             if (!m_open || vkCmdEndDebugUtilsLabelEXT == nullptr)
                 return;
             vkCmdEndDebugUtilsLabelEXT(m_frames[m_frame_slot].commands);
+            if (!m_labels.empty())
+                m_labels.pop_back();
         }
 
         bool Resize(uint32_t width, uint32_t height) override
@@ -3620,6 +3633,7 @@ namespace
             writes[1].pBufferInfo = infos;
             vkUpdateDescriptorSets(m_device, 2, writes, 0, nullptr);
             vkCmdBindDescriptorSets(m_frames[m_frame_slot].commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline_layout, 5, 1, &set, 0, nullptr);
+            m_raster_ray_set = set;
         }
 
         // Before a dispatch: no rendering scope; as the D3D12 backend, no render targets (the
@@ -4909,6 +4923,8 @@ namespace
             }
             m_open = true;
             ++m_frame_number;
+            m_labels.clear();
+            m_raster_ray_set = VK_NULL_HANDLE;
             PushMarker("Frame");
             // Frame state, as the D3D12 backend's command list starts: no targets, no pipeline;
             // the bindless sets bound; every constant block zero until set.
@@ -5392,6 +5408,58 @@ namespace
             return m_ntc->Decode(data, size, bc7, out, error);
         }
 
+        // Inside a frame: records `record` at the end of the frame so far, submits it and waits,
+        // then reopens the frame's command buffer with the state a draw needs that a new command
+        // buffer loses: the bindless sets, set 5 (the raster ray bindings), the debug labels
+        // open at the split; the pipeline and constants are bound again at the next draw, and
+        // the rendering scope reopens with LOAD. The frame's upload memory and descriptor sets
+        // stay (the slot is not recycled), so later commands can use what was set before.
+        template <typename Record>
+        bool SplitFrame(Record record)
+        {
+            Frame& f = m_frames[m_frame_slot];
+            EndRendering();
+            record(f.commands);
+            const std::vector<std::string> labels = m_labels;
+            if (vkCmdEndDebugUtilsLabelEXT != nullptr)
+                for (size_t i = 0; i < labels.size(); i++)
+                    vkCmdEndDebugUtilsLabelEXT(f.commands);
+            if (!Check(vkEndCommandBuffer(f.commands), "vkEndCommandBuffer (split)"))
+                return false;
+            VkCommandBufferSubmitInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+            command.commandBuffer = f.commands;
+            VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+            submit.commandBufferInfoCount = 1;
+            submit.pCommandBufferInfos = &command;
+            const VkResult submitted = vkQueueSubmit2(m_queue, 1, &submit, VK_NULL_HANDLE);
+            if (submitted == VK_ERROR_DEVICE_LOST)
+                LOG_GPU(ERROR, "Vulkan: device lost on vkQueueSubmit2 (split)");
+            bool ok = Check(submitted, "vkQueueSubmit2 (split)") && Check(vkQueueWaitIdle(m_queue), "vkQueueWaitIdle (split)");
+            // Reopen: the pool's buffer is free again once the queue is idle.
+            vkResetCommandPool(m_device, f.pool, 0);
+            VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            if (!Check(vkBeginCommandBuffer(f.commands, &bi), "vkBeginCommandBuffer (split)"))
+            {
+                m_open = false; // nothing can be recorded; the next call opens a new frame
+                return false;
+            }
+            vkCmdBindDescriptorSets(f.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline_layout, 0, 4, m_bindless, 0, nullptr);
+            if (m_raster_ray_set != VK_NULL_HANDLE)
+                vkCmdBindDescriptorSets(f.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline_layout, 5, 1, &m_raster_ray_set, 0, nullptr);
+            if (vkCmdBeginDebugUtilsLabelEXT != nullptr)
+                for (const std::string& name : labels)
+                {
+                    VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
+                    label.pLabelName = name.c_str();
+                    vkCmdBeginDebugUtilsLabelEXT(f.commands, &label);
+                }
+            m_bound_pipeline = VK_NULL_HANDLE;
+            m_constants_dirty = true;
+            m_so_sync = true;
+            return ok;
+        }
+
         // Records and runs commands outside the frame, waiting for them (ReadTexture).
         template <typename Record>
         bool OneTimeCommands(Record record)
@@ -5613,6 +5681,8 @@ namespace
         std::unique_ptr<Rhi::AccelerationStructure> m_empty_scene;
         VulkanBuffer* m_stream_output = nullptr; // SetStreamOutput
         bool m_capturing = false;                // a capture draw is recording (FinishDraw ends it)
+        std::vector<std::string> m_labels;              // debug labels open in the frame's command buffer
+        VkDescriptorSet m_raster_ray_set = VK_NULL_HANDLE; // set 5 as last bound in the frame
         bool m_so_sync = true;                   // the next capture waits for the buffers' other users
         std::unordered_set<VulkanAccelerationStructure*> m_live_structures;
         std::unordered_set<VulkanComputePipeline*> m_live_compute;

@@ -500,6 +500,18 @@ namespace
         {0xCEDA16F531DD7EBCull, 64, 64, ButtonGlyphs::Kind::FaceB, Style::SneakKing},  // DXT3
         {0xB32AB032281C803Full, 32, 32, ButtonGlyphs::Kind::FaceA, Style::Pocketbike}, // DXT5
         {0x8B168E0B14DF72F9ull, 32, 32, ButtonGlyphs::Kind::FaceB, Style::Pocketbike}, // DXT5
+        // Round 65, read from the games' packages (button_y, hud_button_y, hud_button_x, and
+        // button_lb / rb / lt / rt of Big Bumpin's online lobby): same identities as uploaded.
+        {0xAF72D6B6288E31CCull, 64, 64, ButtonGlyphs::Kind::FaceY, Style::BigBumpin},  // DXT3
+        {0xF365DC9FC61C9D90ull, 64, 64, ButtonGlyphs::Kind::FaceY, Style::SneakKing},  // DXT3
+        {0x5B9385BE14185212ull, 64, 64, ButtonGlyphs::Kind::FaceX, Style::SneakKing},  // DXT3
+        {0x42677416691AE0C8ull, 64, 32, ButtonGlyphs::Kind::ShoulderL, Style::BigBumpin}, // DXT3
+        {0x99F63A85DF98496Cull, 64, 32, ButtonGlyphs::Kind::ShoulderR, Style::BigBumpin}, // DXT3
+        {0xB9CA8CF5DDA33E80ull, 32, 64, ButtonGlyphs::Kind::TriggerL, Style::BigBumpin},  // DXT3
+        {0x45A9F3F46397A7E2ull, 32, 64, ButtonGlyphs::Kind::TriggerR, Style::BigBumpin},  // DXT3
+        // Round 66: Pocketbike Racer's FrontEnd\IMAGES\X.TDX and Y.TDX, read with WadExtract.
+        {0x74643B3ED49C1D0Eull, 32, 32, ButtonGlyphs::Kind::FaceX, Style::Pocketbike}, // DXT5
+        {0x2614B48A8FA8155Dull, 32, 32, ButtonGlyphs::Kind::FaceY, Style::Pocketbike}, // DXT5
     };
     const Known* FindKnown(uint64_t identity, uint32_t width, uint32_t height)
     {
@@ -586,6 +598,86 @@ namespace
     }
 } // namespace
 
+namespace
+{
+    // Lettering for the shoulder and trigger tabs: L, R, 1 and 2 as strokes in a cell `w` wide
+    // and `h` tall at `o` (distance in pixels to the nearest stroke).
+    float LetterDistance(char ch, V2 p, V2 o, float w, float h)
+    {
+        auto at = [&](float u, float v) { return V2{o.x + u * w, o.y + v * h}; };
+        switch (ch)
+        {
+        case 'L':
+            return std::min(SegmentDistance(p, at(0, 0), at(0, 1)), SegmentDistance(p, at(0, 1), at(1, 1)));
+        case 'R':
+        {
+            const float r = 0.25f * h;
+            const V2 c{o.x + w - r, o.y + r};
+            return std::min({SegmentDistance(p, at(0, 1), at(0, 0)), SegmentDistance(p, at(0, 0), {c.x, o.y}),
+                             ArcDistance(p, c, r, 90.0f, -90.0f), SegmentDistance(p, {c.x, o.y + 2 * r}, at(0, 0.5f)),
+                             SegmentDistance(p, at(0.45f, 0.5f), at(1, 1))});
+        }
+        case '1':
+            return std::min(SegmentDistance(p, at(0.6f, 0), at(0.6f, 1)), SegmentDistance(p, at(0.6f, 0), at(0.1f, 0.25f)));
+        default: // '2'
+        {
+            const float r = 0.5f * w;
+            const V2 c{o.x + r, o.y + r};
+            const float rad = 3.14159265f / 180.0f;
+            const V2 e{c.x + r * std::cos(-30.0f * rad), c.y + r * std::sin(30.0f * rad)};
+            return std::min({ArcDistance(p, c, r, 160.0f, -30.0f), SegmentDistance(p, e, at(0, 1)), SegmentDistance(p, at(0, 1), at(1, 1))});
+        }
+        }
+    }
+
+    // A shoulder (L1 / R1, wide) or trigger (L2 / R2, tall) tab drawn from nothing in Big
+    // Bumpin's lobby style: a white rounded tab with a black rim and black lettering.
+    Canvas DrawTab(ButtonGlyphs::Kind kind, uint32_t w, uint32_t h)
+    {
+        Canvas c{w, h, std::vector<Px>(size_t(w) * h)};
+        const float rim = 2.0f, corner = std::min(w, h) * 0.38f;
+        const V2 half{w / 2.0f - 1.0f, h / 2.0f - 1.0f}, centre{w / 2.0f, h / 2.0f};
+        auto box = [&](V2 p) {
+            const float qx = std::fabs(p.x - centre.x) - (half.x - corner), qy = std::fabs(p.y - centre.y) - (half.y - corner);
+            return std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) + std::min(std::max(qx, qy), 0.0f) - corner;
+        };
+        for (int y = 0; y < int(h); y++)
+            for (int x = 0; x < int(w); x++)
+            {
+                float cover = 0, body = 0;
+                for (int sy = 0; sy < 4; sy++)
+                    for (int sx = 0; sx < 4; sx++)
+                    {
+                        const float d = box(V2{x + (sx + 0.5f) / 4.0f, y + (sy + 0.5f) / 4.0f});
+                        cover += d < 0.0f ? 1.0f : 0.0f;
+                        body += d < -rim ? 1.0f : 0.0f;
+                    }
+                cover /= 16.0f, body /= 16.0f;
+                if (cover > 0.0f)
+                {
+                    const float t = 0.97f * body + 0.02f * (1.0f - body);
+                    c.at(x, y) = {t, t, t, cover};
+                }
+            }
+        const bool left = kind == ButtonGlyphs::Kind::ShoulderL || kind == ButtonGlyphs::Kind::TriggerL;
+        const bool trigger = kind == ButtonGlyphs::Kind::TriggerL || kind == ButtonGlyphs::Kind::TriggerR;
+        // Two characters: side by side on a wide tab, one above the other on a tall one.
+        const float cw = trigger ? w * 0.34f : h * 0.30f, ch = trigger ? h * 0.20f : h * 0.42f;
+        const float gap = trigger ? h * 0.10f : w * 0.10f;
+        const V2 first = trigger ? V2{centre.x - cw / 2, centre.y - ch - gap / 2} : V2{centre.x - cw - gap / 2, centre.y - ch / 2};
+        const V2 second = trigger ? V2{first.x, centre.y + gap / 2} : V2{centre.x + gap / 2, first.y};
+        const char letter = left ? 'L' : 'R', digit = trigger ? '2' : '1';
+        Stroke(c, [&](V2 p) { return std::min(LetterDistance(letter, p, first, cw, ch), LetterDistance(digit, p, second, cw, ch)); },
+               std::max(1.2f, std::min(w, h) * 0.055f), 0.0f, Px{0.02f, 0.02f, 0.02f, 1});
+        return c;
+    }
+    bool IsTab(ButtonGlyphs::Kind kind)
+    {
+        return kind == ButtonGlyphs::Kind::ShoulderL || kind == ButtonGlyphs::Kind::ShoulderR || kind == ButtonGlyphs::Kind::TriggerL ||
+               kind == ButtonGlyphs::Kind::TriggerR;
+    }
+} // namespace
+
 bool ButtonGlyphs::MatchKnown(uint64_t identity, uint32_t width, uint32_t height, Kind& kind)
 {
     const ::Known* k = FindKnown(identity, width, height);
@@ -598,6 +690,8 @@ bool ButtonGlyphs::MatchKnown(uint64_t identity, uint32_t width, uint32_t height
 ButtonGlyphs::Image ButtonGlyphs::DrawKnown(uint64_t identity, Kind kind, uint32_t width, uint32_t height)
 {
     const ::Known* k = FindKnown(identity, width, height);
+    if (IsTab(kind))
+        return {width, height, ToTexels(DrawTab(kind, width, height))};
     return {width, height, ToTexels(DrawBall(kind, k != nullptr ? k->style : Style::BigBumpin, width, height))};
 }
 
@@ -631,6 +725,9 @@ const char* ButtonGlyphs::Name(Kind kind)
     case Kind::FaceY: return "triangle (Y)";
     case Kind::HaloB: return "circle, focused (B)";
     case Kind::HaloX: return "square, focused (X)";
+    case Kind::ShoulderL: return "L1 (LB)";
+    case Kind::ShoulderR: return "R1 (RB)";
+    case Kind::TriggerL: return "L2 (LT)";
     default: return "R2 (RT)";
     }
 }

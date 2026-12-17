@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <tuple>
 #include <string>
 
 namespace
@@ -160,6 +161,49 @@ int main()
         Expect(sk.texels[(32 * 64 + 6) * 4 + 3] == 0, "known: Sneak King's ball is 21 pixels across the middle");
         const uint8_t* ring = &sk.texels[(32 * 64 + 23) * 4]; // 0.42 R left of the middle
         Expect(ring[2] > ring[0] + 60, "known: the circle in red");
+        // Round 65: Y balls, Sneak King's X, Big Bumpin's shoulder and trigger tabs.
+        Expect(ButtonGlyphs::MatchKnown(0xAF72D6B6288E31CCull, 64, 64, kind) && kind == ButtonGlyphs::Kind::FaceY, "known: Big Bumpin' Y");
+        Expect(ButtonGlyphs::MatchKnown(0xF365DC9FC61C9D90ull, 64, 64, kind) && kind == ButtonGlyphs::Kind::FaceY, "known: Sneak King Y");
+        Expect(ButtonGlyphs::MatchKnown(0x42677416691AE0C8ull, 64, 32, kind) && kind == ButtonGlyphs::Kind::ShoulderL, "known: Big Bumpin' LB");
+        Expect(ButtonGlyphs::MatchKnown(0x45A9F3F46397A7E2ull, 32, 64, kind) && kind == ButtonGlyphs::Kind::TriggerR, "known: Big Bumpin' RT");
+        Expect(ButtonGlyphs::MatchKnown(0x2614B48A8FA8155Dull, 32, 32, kind) && kind == ButtonGlyphs::Kind::FaceY, "known: Pocketbike Racer Y");
+        const ButtonGlyphs::Image y = ButtonGlyphs::DrawKnown(0xAF72D6B6288E31CCull, ButtonGlyphs::Kind::FaceY, 64, 64);
+        const uint8_t* side = &y.texels[(size_t(32 + 8) * 64 + 32 + 14) * 4]; // the triangle's lower right side
+        bool green = false;
+        for (int dy = -3; dy <= 3 && !green; dy++)
+            for (int dx = -3; dx <= 3 && !green; dx++)
+            {
+                const uint8_t* q = side + (dy * 64 + dx) * 4;
+                green = q[1] > q[2] + 60 && q[1] > 120;
+            }
+        Expect(green, "known: the triangle in green");
+        const ButtonGlyphs::Image lb = ButtonGlyphs::DrawKnown(0x42677416691AE0C8ull, ButtonGlyphs::Kind::ShoulderL, 64, 32);
+        Expect(lb.texels.size() == 64 * 32 * 4 && lb.texels[3] == 0, "known: tab corner transparent");
+        Expect(lb.texels[(16 * 64 + 4) * 4 + 3] == 255 && lb.texels[(16 * 64 + 4) * 4] > 200, "known: tab body white");
+        int dark = 0;
+        for (size_t i = 0; i < lb.texels.size(); i += 4)
+            dark += lb.texels[i + 3] == 255 && lb.texels[i] < 40 ? 1 : 0;
+        Expect(dark > 120, "known: tab lettering drawn");
+        if (const char* out = std::getenv("BK_GLYPH_KNOWN_PREVIEW"))
+        {
+            const std::tuple<uint64_t, ButtonGlyphs::Kind, uint32_t, uint32_t, const char*> shown[] = {
+                {0x617EE7FFDC2A476Full, ButtonGlyphs::Kind::FaceA, 64, 64, "bb_a"},     {0x4FD9B68F70F421AEull, ButtonGlyphs::Kind::FaceB, 64, 64, "bb_b"},
+                {0x3045F5830DF861DEull, ButtonGlyphs::Kind::FaceX, 64, 64, "bb_x"},     {0xAF72D6B6288E31CCull, ButtonGlyphs::Kind::FaceY, 64, 64, "bb_y"},
+                {0x42677416691AE0C8ull, ButtonGlyphs::Kind::ShoulderL, 64, 32, "bb_lb"}, {0x99F63A85DF98496Cull, ButtonGlyphs::Kind::ShoulderR, 64, 32, "bb_rb"},
+                {0xB9CA8CF5DDA33E80ull, ButtonGlyphs::Kind::TriggerL, 32, 64, "bb_lt"},  {0x45A9F3F46397A7E2ull, ButtonGlyphs::Kind::TriggerR, 32, 64, "bb_rt"},
+                {0x3CA1BEA9CD7F4138ull, ButtonGlyphs::Kind::FaceA, 64, 64, "sk_a"},     {0xCEDA16F531DD7EBCull, ButtonGlyphs::Kind::FaceB, 64, 64, "sk_b"},
+                {0x5B9385BE14185212ull, ButtonGlyphs::Kind::FaceX, 64, 64, "sk_x"},     {0xF365DC9FC61C9D90ull, ButtonGlyphs::Kind::FaceY, 64, 64, "sk_y"},
+                {0xB32AB032281C803Full, ButtonGlyphs::Kind::FaceA, 32, 32, "pbr_a"},    {0x8B168E0B14DF72F9ull, ButtonGlyphs::Kind::FaceB, 32, 32, "pbr_b"},
+                {0x74643B3ED49C1D0Eull, ButtonGlyphs::Kind::FaceX, 32, 32, "pbr_x"},    {0x2614B48A8FA8155Dull, ButtonGlyphs::Kind::FaceY, 32, 32, "pbr_y"}};
+            for (const auto& [id, k, w, h, name] : shown)
+            {
+                ButtonGlyphs::Image im = ButtonGlyphs::DrawKnown(id, k, w, h);
+                for (size_t i = 0; i < im.texels.size(); i += 4)
+                    std::swap(im.texels[i], im.texels[i + 2]);
+                const std::vector<uint8_t> dds = MaterialOverrides::WriteDds(Rhi::Format::R8G8B8A8_UNORM, w, h, im.texels.data(), im.texels.size());
+                std::ofstream(std::string(out) + "/" + name + ".dds", std::ios::binary).write(reinterpret_cast<const char*>(dds.data()), std::streamsize(dds.size()));
+            }
+        }
     }
     if (const char* preview = std::getenv("BK_GLYPH_PREVIEW"))
     {
