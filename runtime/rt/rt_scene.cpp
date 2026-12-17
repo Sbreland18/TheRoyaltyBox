@@ -1958,7 +1958,10 @@ void RtScene::BakeOpacity(const CapturedScene& scene, std::vector<Rhi::RayGeomet
         m_opacity_failed = true;
         return;
     }
-    m_device.UploadBuffer(*m_opacity_records, 0, records.data(), record_bytes);
+    {
+        Rhi::ScopedMarker marker(m_device, "Opacity micromaps: draws");
+        m_device.UploadBuffer(*m_opacity_records, 0, records.data(), record_bytes);
+    }
     const uint32_t constants[4] = {uint32_t(records.size() / 8), triangles, 0, 0};
     Rhi::ComputeBindings bind;
     bind.constants = constants;
@@ -2202,7 +2205,10 @@ void RtScene::RequestBounds(const CapturedScene& scene, const std::vector<const 
         ranges.push_back(d->vertex_count);
         read.draws.push_back(d->cache_key);
     }
-    m_device.UploadBuffer(*m_bounds_ranges, 0, ranges.data(), uint32_t(ranges.size() * 4));
+    {
+        Rhi::ScopedMarker marker(m_device, "Static geometry cache: ranges");
+        m_device.UploadBuffer(*m_bounds_ranges, 0, ranges.data(), uint32_t(ranges.size() * 4));
+    }
     const uint32_t constants[4] = {uint32_t(read.draws.size()), 0, 0, 0};
     Rhi::ComputeBindings bind;
     bind.constants = constants;
@@ -2587,7 +2593,10 @@ void RtScene::BuildHitTable(const CapturedScene& scene)
     if (m_hit_table == nullptr || data.empty())
         m_hit_draws = 0;
     else
+    {
+        Rhi::ScopedMarker marker(m_device, "RT: hit table");
         m_device.UploadBuffer(*m_hit_table, 0, data.data(), bytes);
+    }
 }
 
 bool RtScene::ReflectionBindings(const ReflectionQuery& query, Rhi::RasterRayBindings& bindings)
@@ -2677,7 +2686,10 @@ Rhi::Texture* RtScene::DrawDebugView(const CapturedScene& scene)
     if (m_view_data == nullptr)
         return nullptr;
     if (!data.empty())
+    {
+        Rhi::ScopedMarker marker(m_device, "Ray tracing debug view: lights");
         m_device.UploadBuffer(*m_view_data, 0, data.data(), uint32_t(data.size() * 4));
+    }
 
     ViewConstants c{};
     std::memcpy(c.clip_to_world, scene.clip_to_world, sizeof(c.clip_to_world));

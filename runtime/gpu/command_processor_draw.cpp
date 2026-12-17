@@ -24,6 +24,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -249,7 +250,14 @@ namespace
 #ifdef _WIN32
         static const bool wanted = GetModuleHandleW(L"WinPixGpuCapturer.dll") != nullptr ||
                                    GetModuleHandleW(L"renderdoc.dll") != nullptr ||
-                                   GetModuleHandleW(L"Nvda.Graphics.Interception.dll") != nullptr;
+                                   GetModuleHandleW(L"Nvda.Graphics.Interception.dll") != nullptr ||
+                                   [] {
+                                       char* v = nullptr; // the GPU marker log (d3d12_device.cpp)
+                                       size_t length = 0;
+                                       const bool on = _dupenv_s(&v, &length, "BK_GPU_MARKER_LOG") == 0 && v != nullptr && v[0] == '1';
+                                       free(v);
+                                       return on;
+                                   }();
         return wanted;
 #else
         return false;
@@ -936,6 +944,12 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
                                   const CompiledShader& vs, const CompiledShader& ps)
 {
     using namespace Reg;
+    // The draw's setup (its vertex and texture uploads, the snapshot copies) and the draw,
+    // under one marker while a capture tool is loaded or the frame is traced (as the per-draw
+    // marker below; the GPU marker log turns it on too).
+    std::optional<Rhi::ScopedMarker> draw_marker;
+    if (DrawMarkersWanted() || Tracing())
+        draw_marker.emplace(*m_device, "Draw");
     const uint32_t prim = initiator & 0x3F, index_count = initiator >> 16;
     if (index_count == 0)
     {
@@ -2342,7 +2356,10 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
             return;
         }
         const float black[4] = {0, 0, 0, 1};
-        m_device->ClearTexture(*rt.texture, black);
+        {
+            Rhi::ScopedMarker marker(*m_device, "Resolve target: first clear");
+            m_device->ClearTexture(*rt.texture, black);
+        }
         LOG_GPU(INFO, "Resolve target 0x%08X: %ux%u%s (copy base 0x%08X, window offset %d,%d)", base, pitch, height,
                 depth ? ", depth" : "", R(RB_COPY_DEST_BASE), wx, wy);
     }
@@ -2483,6 +2500,7 @@ void CommandProcessor::CarryBandClear()
 {
     if (!m_band_clear.pending)
         return;
+    Rhi::ScopedMarker marker(*m_device, "Band clear (carried)");
     const uint32_t window = Video::ReadRegister(Reg::PA_SC_WINDOW_OFFSET);
     if (window == m_band_clear.window)
         return; // still the resolved band
@@ -3664,6 +3682,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
 void CommandProcessor::ClearAfterResolve(uint32_t copy_control, const Rhi::Rect& rect)
 {
     using namespace Reg;
+    Rhi::ScopedMarker marker(*m_device, "Clear after a resolve");
     if ((copy_control & 0x100) != 0)
     {
         const uint32_t v = R(RB_COLOR_CLEAR);
@@ -3713,6 +3732,7 @@ bool CommandProcessor::EnsureTargets()
     if (rt == nullptr || m_depth == nullptr)
         return false;
     m_rt = std::move(rt);
+    Rhi::ScopedMarker marker(*m_device, "eDRAM targets: first clear");
     // Zero, as the title's own clears after each resolve (eDRAM starts undefined on the console).
     const float zero[4] = {0, 0, 0, 0};
     m_device->ClearTexture(*m_rt, zero);
