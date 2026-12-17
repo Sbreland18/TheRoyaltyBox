@@ -120,6 +120,10 @@ namespace Port
         // units, one ray a pixel, denoised by NRD SIGMA. Off: hard shadows.
         bool rt_soft_shadows = true;
         float rt_light_radius = 2.0f; // 0.5 to 64
+        // Ray-traced sun shadows in the titles lit from draw constants (Big Bumpin', Sneak King,
+        // Pocketbike Racer): the share of a lit surface's light taken away where the sun is
+        // blocked. Below 0 (auto): measured from the game's own sun and ambient light.
+        float rt_sun_shadow_strength = -1.0f; // auto, or 0.1 to 1
         // DLSS Ray Reconstruction (docs/phase5-rt.md "Denoising"): with Upscaler = dlss on a
         // GeForce RTX GPU, DLSS denoises the ray-traced GI as it upscales, in place of NRD
         // (which stays the denoiser elsewhere). Used only with RtGi and RtRestir.

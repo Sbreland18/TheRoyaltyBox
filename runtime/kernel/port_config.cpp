@@ -153,6 +153,10 @@ RtNrd = on
 # hard shadows, as the game's own.
 RtSoftShadows = on
 RtLightRadius = 2
+# For RtShadows in Big Bumpin', Sneak King and Pocketbike Racer: how much of a surface's light the
+# sun's shadow takes away, 10-100 (percent). auto: the sun's share of the light in the game's own
+# lighting constants (sun against ambient), a weak moon at night.
+RtSunShadowStrength = auto
 # For RtGi with RtRestir and Upscaler = dlss (GeForce RTX): DLSS Ray Reconstruction denoises the
 # bounce light as it upscales, in place of NRD.
 RtRayReconstruction = on
@@ -493,6 +497,19 @@ Preset = custom
                     ok = end != value.c_str() && *end == 0 && v >= 0.5f && v <= 64.0f;
                     if (ok)
                         c.rt_light_radius = v;
+                }
+                else if (Is(name, "RtSunShadowStrength"))
+                {
+                    char* end = nullptr;
+                    const float v = strtof(value.c_str(), &end);
+                    if (_stricmp(value.c_str(), "auto") == 0)
+                        ok = true, c.rt_sun_shadow_strength = -1.0f;
+                    else
+                    {
+                        ok = end != value.c_str() && *end == 0 && v >= 10.0f && v <= 100.0f;
+                        if (ok)
+                            c.rt_sun_shadow_strength = v / 100.0f;
+                    }
                 }
                 else if (Is(name, "AgilitySdk"))
                     ok = ParseBool(value, c.agility_sdk);

@@ -453,6 +453,12 @@ private:
     std::vector<uint8_t> m_register_light_object;     // each came through an object's transform
     uint64_t m_register_lights_frame = 0;
     bool m_register_clip_ok = false;
+    // The sun's share of lit draws' light (Video::LightRegisterLayout::ambient_register): this
+    // frame's sum and count, and the last frame's mean (0: not measured).
+    double m_sun_share_sum = 0.0;
+    uint32_t m_sun_share_count = 0;
+    float m_sun_share = 0.0f;
+    uint64_t m_sun_share_logged = 0;
     double m_register_clip_to_world[16] = {}; // the frame's scene camera, inverted
     void FlushRegisterLights(uint64_t frame);        // a movie or menu backdrop picture was drawn this frame (Port::SetPillarboxedPicture)
     bool m_tile_scene_drawn = false;     // the tile being drawn has drawn with the scene camera

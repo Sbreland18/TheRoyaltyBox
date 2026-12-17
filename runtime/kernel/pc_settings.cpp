@@ -201,6 +201,10 @@ namespace
                              {"Light size", "RtLightRadius", Store::Graphics,
                               {{"0.5", "0.5"}, {"1", "1"}, {"2", "2"}, {"4", "4"}, {"8", "8"}, {"16", "16"}, {"32", "32"}, {"64", "64"}},
                               "The radius of each light for soft shadows, in world units. Larger: softer shadows."},
+                             {"Sun shadow strength", "RtSunShadowStrength", Store::Graphics,
+                              {{"Automatic", "auto"}, {"25%", "25"}, {"50%", "50"}, {"75%", "75"}, {"100%", "100"}},
+                              "How much light the sun's traced shadow takes away. Automatic: the sun's share of the game's own "
+                              "lighting (a weak moon at night)."},
                              {"Ambient occlusion", "RtAo", Store::Graphics, kOnOff, "Darkens creases and corners where light reaches less."},
                              {"Reflections", "RtReflections", Store::Graphics, kOnOff, "Traced reflections on shiny surfaces."},
                              {"Global illumination", "RtGi", Store::Graphics, kOnOff, "Light that bounces off walls and floors."},
@@ -383,6 +387,8 @@ namespace
             return "Needs Global illumination or Path tracing on.";
         if (k == "NeuralTexturesBc7" && !On("NeuralTextures"))
             return "Needs Neural textures on.";
+        if (k == "RtSunShadowStrength" && !On("RtShadows"))
+            return "Needs Shadows on.";
         if (k == "RtLightRadius" && !(On("RtShadows") && On("RtSoftShadows")))
             return "Needs Shadows and Soft shadows on.";
         if (k == "RtStaticCache" && !On("RtShadows") && !On("RtAo") && !On("RtReflections") && !gi && !pt)

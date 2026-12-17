@@ -1535,6 +1535,8 @@ void CommandProcessor::CollectRegisterLights(const uint32_t* vs_constants)
         m_register_lights.clear();
         m_register_light_draws.clear();
         m_register_light_object.clear();
+        m_sun_share_sum = 0.0;
+        m_sun_share_count = 0;
         // Clip to world (for lights in an object's space): the scene camera's world_to_clip, inverted.
         Video::SceneCamera camera;
         m_register_clip_ok = false;
@@ -1654,6 +1656,22 @@ void CommandProcessor::CollectRegisterLights(const uint32_t* vs_constants)
         }
         if (!ok || found.empty())
             continue;
+        // The sun's share of this draw's light: its first directional light against all its
+        // lights and the ambient (luminance), where the layout has the ambient.
+        if (layout.ambient_register != 0 && found[0].type == Video::SceneLight::Type::Directional)
+        {
+            float amb[4];
+            reg(layout.ambient_register, amb);
+            auto lum = [](const float c[3]) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+            if (amb[0] >= 0.0f && amb[1] >= 0.0f && amb[2] >= 0.0f && amb[0] <= 16.0f && amb[1] <= 16.0f && amb[2] <= 16.0f)
+            {
+                double all = lum(amb);
+                for (const Video::SceneLight& l : found)
+                    all += lum(l.colour);
+                if (all > 0.0)
+                    m_sun_share_sum += lum(found[0].colour) / all, m_sun_share_count++;
+            }
+        }
         // Merged by place: the same light reaches several shaders (in Sneak King the sun is in
         // the engine's vertex-lit shader at half the level shader's colour): the brightest stays.
         for (const Video::SceneLight& l : found)
@@ -1706,6 +1724,19 @@ void CommandProcessor::FlushRegisterLights(uint64_t frame)
     m_register_lights.clear();
     m_register_light_draws.clear();
     m_register_light_object.clear();
+    if (m_sun_share_count != 0)
+    {
+        // Smoothed over frames (Big Bumpin's frames have few draws with the ambient, and their
+        // mean jumped between 25% and 96%), at most 80%: some light is always left in shadow.
+        const float now = std::min(float(m_sun_share_sum / m_sun_share_count), 0.8f);
+        m_sun_share = m_sun_share > 0.0f ? m_sun_share + (now - m_sun_share) * 0.02f : now;
+        if (frame >= m_sun_share_logged + 600)
+        {
+            m_sun_share_logged = frame;
+            LOG_GPU(INFO, "Scene lights: frame %llu, the sun is %.0f%% of lit draws' light (%u draws with an ambient term)",
+                    static_cast<unsigned long long>(frame), 100.0 * m_sun_share, m_sun_share_count);
+        }
+    }
 }
 
 uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& kind)
@@ -4130,14 +4161,13 @@ bool CommandProcessor::MakeTraceQuery(const Rhi::Rect& rect, float width, float 
 // King, Pocketbike Racer: patches/<game>/scene_lights.cpp). Their sun is in each vertex's
 // colour, with no shadow of its own (Big Bumpin' and Sneak King draw a blob or projected
 // shadow under the characters), so once a tile's base pass is drawn (as the occlusion,
-// RtAoDraw) the frame's first directional light is traced from every pixel (TraceShadows: hard,
-// or soft through SIGMA with RtSoftShadows) and the colour where it is blocked is scaled by
-// 1 - kSunShare: the sun's part of a lit surface's light, which the constants do not separate
-// from the rest (an estimate: in Sneak King's first level the sun is 1.0 against an ambient of
-// about 0.6). Surfaces facing away from the sun are left as they are.
+// RtAoDraw) the frame's first directional light is traced from every pixel (TraceShadows,
+// hard) and the colour where it is blocked is scaled by 1 - the sun's share of a lit surface's
+// light: graphics.ini RtSunShadowStrength, else measured from the draws whose constants hold
+// the ambient light (LightRegisterLayout::ambient_register): the sun against all the draw's
+// lights and the ambient. Surfaces facing away from the sun are left as they are.
 void CommandProcessor::RtSunDraw(bool base_pass, bool blended, const Rhi::Rect& scissor, float width, float height)
 {
-    constexpr float kSunShare = 0.55f;
     if (base_pass)
     {
         m_sun_pending = true;
@@ -4231,7 +4261,10 @@ float4 main(float4 pos : SV_Position) : SV_Target
     }
     TraceQuery query;
     query.light = *sun;
-    query.soft = m_rt_soft_shadows;
+    // Hard: the sun's disc (0.27 degrees) gives a penumbra of a few units at these scenes'
+    // distances, and SIGMA left the sun's shadow out in Sneak King (bands of 160 rows; to be
+    // found: hard shadows at 100% strength showed the trees' and the King's shadows, SIGMA none).
+    query.soft = false;
     query.light_radius = 0.0f; // TraceShadows gives the sun its own
     if (!MakeTraceQuery(m_sun_rect, width, height, query))
         return;
@@ -4240,7 +4273,13 @@ float4 main(float4 pos : SV_Position) : SV_Target
         return;
     Rhi::ScopedMarker marker(*m_device, "Ray-traced sun shadows: apply");
     uint32_t shared[8] = {m_device->TextureIndex(*mask, Rhi::Swizzle{}), 0, 0, 0};
-    const float share = kSunShare;
+    // The share taken away where the sun is blocked: RtSunShadowStrength, else the sun's share
+    // of the game's own light (measured, the title's estimate, or 0.55).
+    const float set = Port::Config::Get().rt_sun_shadow_strength;
+    const float share = set >= 0.0f                    ? set
+                        : m_sun_share > 0.0f           ? m_sun_share
+                        : Video::SunShareDefault() > 0 ? Video::SunShareDefault()
+                                                       : 0.55f;
     memcpy(&shared[4], &share, 4);
     m_device->SetRenderTarget(*m_rt, m_depth.get());
     m_device->SetViewport(0.0f, 0.0f, width, height);
@@ -4249,9 +4288,9 @@ float4 main(float4 pos : SV_Position) : SV_Target
     m_device->SetConstants(Rhi::ConstantBlock::Shared, shared, sizeof(shared));
     m_device->Draw(3);
     if ((m_sun_passes++ % 600) == 0)
-        LOG_GPU(INFO, "Ray-traced sun shadows: frame %llu, %s, rectangle %d,%d-%d,%d, direction (%.2f, %.2f, %.2f)",
+        LOG_GPU(INFO, "Ray-traced sun shadows: frame %llu, %s, rectangle %d,%d-%d,%d, direction (%.2f, %.2f, %.2f), strength %.0f%%",
                 static_cast<unsigned long long>(frame), query.soft ? "soft (SIGMA)" : "hard", m_sun_rect.left, m_sun_rect.top,
-                m_sun_rect.right, m_sun_rect.bottom, sun->direction[0], sun->direction[1], sun->direction[2]);
+                m_sun_rect.right, m_sun_rect.bottom, sun->direction[0], sun->direction[1], sun->direction[2], 100.0 * share);
 }
 
 void CommandProcessor::RtAoDraw(bool base_pass, bool blended, const Rhi::Rect& scissor, float width, float height)

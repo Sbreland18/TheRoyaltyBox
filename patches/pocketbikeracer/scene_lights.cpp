@@ -54,7 +54,7 @@ constexpr CodeWords kCode[] = {
     {0x821E7530, {0x3D608201, 0x38C0000F, 0x38ABDF20, 0x38801000}, 4}, // material_emissive c15
 };
 
-constexpr uint32_t kSlotBase = 22, kSlots = 4, kModelScreen = 4, kMaterialEmissive = 15;
+constexpr uint32_t kSlotBase = 22, kSlots = 4, kModelScreen = 4, kMaterialEmissive = 15, kGlobalAmbient = 11;
 
 std::atomic<int> g_gate{-1};
 
@@ -84,6 +84,7 @@ void Register()
     // lamps: to be looked at).
     l.point_radius = 0.0f;
     l.object_to_clip_base = kModelScreen;
+    l.ambient_register = kGlobalAmbient; // the sun's (moon's) share of the light is measured
     Video::SetLightRegisterLayouts({l});
     Video::EmissiveSource e;
     e.vertex_register = kMaterialEmissive;

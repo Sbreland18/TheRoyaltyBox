@@ -50,7 +50,14 @@ Video::LightRegisterLayout Counted(uint32_t count, uint32_t directional, uint32_
     l.point_radius = 1000.0f;
     return l;
 }
-const Video::LightRegisterLayout kLayouts[] = {Counted(9, 10, 12, 1), Counted(4, 6, 10, 2)};
+Video::LightRegisterLayout WithAmbient(Video::LightRegisterLayout l, uint32_t ambient)
+{
+    l.ambient_register = ambient;
+    return l;
+}
+// The executable's shaders have cAmbientLight c5 (the sun's share of the light is measured on
+// their draws); the level shader has no ambient term in its vertex constants.
+const Video::LightRegisterLayout kLayouts[] = {Counted(9, 10, 12, 1), WithAmbient(Counted(4, 6, 10, 2), 5)};
 // No emissive source: the executable names cRadiantEmittance (82066270), but no shader of the
 // title (executable or packages) declares it, and no other emissive constant was found.
 constexpr Title kTitle{"Sneak King", kCode, 4, kTexts, 4, kLayouts, 2, nullptr, 0};

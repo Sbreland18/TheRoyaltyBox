@@ -155,7 +155,14 @@ namespace Video
         uint32_t object_to_clip_base = 0;
         float point_radius = 0.0f;      // the reach given to point lights (no radius in the constants);
                                         // Slots: 0 takes no point lights
+        // The ambient light's colour register (0: none in these constants). With it, the sun's
+        // share of a lit surface's light is measured: sun / (all the draw's lights + ambient).
+        uint32_t ambient_register = 0;
     };
+    // The sun's share of a lit surface's light where a layout gives no ambient register (the
+    // title's own estimate, patches/<game>/scene_lights.cpp); 0: 0.55.
+    void SetSunShareDefault(float share);
+    float SunShareDefault();
     void SetLightRegisterLayouts(const std::vector<LightRegisterLayout>& layouts);
 
     // Where a title's draws keep the light their surface gives off (patches/<game>/

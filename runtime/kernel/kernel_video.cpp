@@ -984,6 +984,21 @@ const std::vector<Video::EmissiveSource>& Video::EmissiveSources()
     return g_emissive;
 }
 
+namespace
+{
+std::atomic<float> g_sun_share_default{0.0f};
+}
+
+void Video::SetSunShareDefault(float share)
+{
+    g_sun_share_default.store(share, std::memory_order_relaxed);
+}
+
+float Video::SunShareDefault()
+{
+    return g_sun_share_default.load(std::memory_order_relaxed);
+}
+
 void Video::SetLightRegisterLayouts(const std::vector<LightRegisterLayout>& layouts)
 {
     std::lock_guard lock(g_light_layout_mutex);

@@ -57,7 +57,14 @@ Video::LightRegisterLayout Counted(uint32_t count, uint32_t directional, uint32_
     l.point_radius = 2500.0f;
     return l;
 }
-const Video::LightRegisterLayout kLayouts[] = {Counted(9, 10, 14), Counted(4, 6, 10)};
+Video::LightRegisterLayout WithAmbient(Video::LightRegisterLayout l, uint32_t ambient)
+{
+    l.ambient_register = ambient;
+    return l;
+}
+// The executable's shaders have cAmbientLight c5 (the sun's share of the light is measured on
+// their draws); the level shaders have no ambient term in their vertex constants.
+const Video::LightRegisterLayout kLayouts[] = {Counted(9, 10, 14), WithAmbient(Counted(4, 6, 10), 5)};
 const Video::EmissiveSource kEmissive[] = {{true, 0, "cRadiantEmittance", 1.0f}};
 constexpr Title kTitle{"Big Bumpin'", kCode, 4, kTexts, 4, kLayouts, 2, kEmissive, 1};
 } // namespace
