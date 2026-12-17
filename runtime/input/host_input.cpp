@@ -1000,9 +1000,19 @@ void HostInput::UpdatePhotoMode(const std::array<Kernel::PadState, kUsers>& pads
     }
     Controls c = m_photo_pending;
     m_photo_pending = {};
-    if (m_focused)
+    if (m_focused || !m_script_holds.empty())
     {
-        const bool* keys = SDL_GetKeyboardState(nullptr);
+        // The keyboard, with the scripted holds (ScriptHold) as the bindings take them.
+        int key_count = 0;
+        const bool* device_keys = SDL_GetKeyboardState(&key_count);
+        std::array<bool, SDL_SCANCODE_COUNT> keys{};
+        if (m_focused)
+            for (int k = 0; k < std::min(key_count, int(SDL_SCANCODE_COUNT)); k++)
+                keys[size_t(k)] = device_keys[k];
+        const uint64_t now_ns = SDL_GetTicksNS();
+        for (const ScriptedHold& h : m_script_holds)
+            if (!h.mouse && h.code >= 0 && size_t(h.code) < keys.size() && now_ns < h.until_ns)
+                keys[size_t(h.code)] = true;
         auto key_axis = [&](SDL_Scancode minus, SDL_Scancode plus) { return float(keys[plus]) - float(keys[minus]); };
         c.move[0] += key_axis(SDL_SCANCODE_A, SDL_SCANCODE_D);
         c.move[1] += key_axis(SDL_SCANCODE_Q, SDL_SCANCODE_E);

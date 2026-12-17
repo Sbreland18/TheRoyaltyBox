@@ -26,6 +26,13 @@ namespace
     std::mutex g_mutex;
     std::atomic<bool> g_active{false};
     State g_state = State::Off;
+    // A title hooks the free camera by calling ResolveCamera from its camera setup (every
+    // frame, Photo Mode or not). Without one Photo Mode still freezes the world, pauses the
+    // audio and hides the HUD or adds depth of field, with the player's view: the free camera
+    // and field of view say so in the log instead.
+    std::atomic<bool> g_camera_hooked{false};
+    bool g_fixed_view = false;   // this Photo Mode has no free camera (no hook)
+    bool g_fixed_logged = false; // the controls' "not hooked" line, once a Photo Mode
     float g_player_eye[3] = {}; // the frozen player view the free camera started from
     float g_player_q[4] = {0, 0, 0, 1};
     float g_eye[3] = {};
@@ -160,10 +167,16 @@ namespace Port::Photo
                 LOG_PATCH(INFO, "Photo Mode: not in a menu");
                 return;
             }
-            g_state = State::Entering;
+            g_fixed_view = !g_camera_hooked.load(std::memory_order_relaxed);
+            g_fixed_logged = false;
+            g_state = g_fixed_view ? State::On : State::Entering;
             g_active = true;
             Kernel::SetClocksStopped(true);
-            LOG_PATCH(INFO, "Photo Mode: on (world frozen)");
+            if (g_fixed_view)
+                LOG_PATCH(INFO, "Photo Mode: on (world frozen, audio paused); this game's camera is not hooked yet, so the view "
+                                "stays the player's (no free camera or field of view; HUD and depth of field work)");
+            else
+                LOG_PATCH(INFO, "Photo Mode: on (world frozen)");
         }
         else
         {
@@ -184,35 +197,47 @@ namespace Port::Photo
         std::lock_guard lock(g_mutex);
         if (g_state != State::On)
             return;
-        if (c.reset)
+        if (g_fixed_view)
+        {
+            if (!g_fixed_logged && (c.move[0] != 0 || c.move[1] != 0 || c.move[2] != 0 || c.turn[0] != 0 || c.turn[1] != 0 ||
+                                    c.roll != 0 || c.zoom != 0))
+            {
+                g_fixed_logged = true;
+                LOG_PATCH(INFO, "Photo Mode: the free camera and field of view are not hooked in this game yet; the view stays the player's");
+            }
+        }
+        else if (c.reset)
         {
             for (int i = 0; i < 3; i++)
                 g_eye[i] = g_player_eye[i];
             g_yaw = g_start_yaw, g_pitch = g_start_pitch, g_roll = g_start_roll;
             g_fov_scale = 1;
         }
-        // Turning slows down as the view narrows.
-        const float zoom = std::min(1.0f, g_fov_scale);
-        g_yaw += c.turn[0] * kDegrees * zoom;
-        g_pitch = std::clamp(g_pitch + c.turn[1] * kDegrees * zoom, -89.0f * kDegrees, 89.0f * kDegrees);
-        g_roll += c.roll * kRollSpeed * kDegrees * seconds;
-        if (c.zoom != 0)
-            g_fov_scale = std::clamp(g_fov_scale * std::pow(kZoomStep, -c.zoom), kMinFovScale, kMaxFovScale);
-        float right[3], up[3], forward[3];
-        Axes(g_yaw, g_pitch, g_roll, right, up, forward);
-        const float step = kSpeed * c.speed * seconds;
-        float offset = 0;
-        for (int i = 0; i < 3; i++)
+        if (!g_fixed_view)
         {
-            g_eye[i] += (right[i] * c.move[0] + up[i] * c.move[1] + forward[i] * c.move[2]) * step;
-            offset += (g_eye[i] - g_player_eye[i]) * (g_eye[i] - g_player_eye[i]);
-        }
-        // Kept near the player: the world is only streamed (and simulated) around them.
-        if (offset > kMaxDistance * kMaxDistance)
-        {
-            const float k = kMaxDistance / std::sqrt(offset);
+            // Turning slows down as the view narrows.
+            const float zoom = std::min(1.0f, g_fov_scale);
+            g_yaw += c.turn[0] * kDegrees * zoom;
+            g_pitch = std::clamp(g_pitch + c.turn[1] * kDegrees * zoom, -89.0f * kDegrees, 89.0f * kDegrees);
+            g_roll += c.roll * kRollSpeed * kDegrees * seconds;
+            if (c.zoom != 0)
+                g_fov_scale = std::clamp(g_fov_scale * std::pow(kZoomStep, -c.zoom), kMinFovScale, kMaxFovScale);
+            float right[3], up[3], forward[3];
+            Axes(g_yaw, g_pitch, g_roll, right, up, forward);
+            const float step = kSpeed * c.speed * seconds;
+            float offset = 0;
             for (int i = 0; i < 3; i++)
-                g_eye[i] = g_player_eye[i] + (g_eye[i] - g_player_eye[i]) * k;
+            {
+                g_eye[i] += (right[i] * c.move[0] + up[i] * c.move[1] + forward[i] * c.move[2]) * step;
+                offset += (g_eye[i] - g_player_eye[i]) * (g_eye[i] - g_player_eye[i]);
+            }
+            // Kept near the player: the world is only streamed (and simulated) around them.
+            if (offset > kMaxDistance * kMaxDistance)
+            {
+                const float k = kMaxDistance / std::sqrt(offset);
+                for (int i = 0; i < 3; i++)
+                    g_eye[i] = g_player_eye[i] + (g_eye[i] - g_player_eye[i]) * k;
+            }
         }
         if (c.toggle_hud)
         {
@@ -230,6 +255,7 @@ namespace Port::Photo
 
     bool ResolveCamera(bool main, float eye[3], float q[4], float* fov_scale)
     {
+        g_camera_hooked.store(true, std::memory_order_relaxed);
         if (!Active())
             return false;
         std::lock_guard lock(g_mutex);

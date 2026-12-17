@@ -1,7 +1,10 @@
 #pragma once
 // Photo Mode (graphics.ini PhotoMode, PC Settings > Graphics; docs/phase5-rt.md "Photo Mode"):
 // F9 (or a gamepad's Back + right stick click) freezes the game world and hands the camera to
-// a free camera, with field of view, depth of field and HUD controls.
+// a free camera, with field of view, depth of field and HUD controls. In a title whose camera
+// setup does not call ResolveCamera (none of the three yet) it keeps the player's view: the
+// world freezes, the audio pauses, and the HUD and depth of field controls work; the free
+// camera and field of view controls log that they are not hooked.
 //
 // Threads:
 //   host main thread  RequestToggle, Steer (runtime/input/host_input.cpp)
