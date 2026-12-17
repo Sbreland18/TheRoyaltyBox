@@ -30,14 +30,30 @@
 //
 // Hash gate: the instruction words above are compared first; on any difference the interval is
 // left as it is (the frame pacing still runs) and a LOG_PATCH warning is written.
+//
+// Photo Mode (photo_mode.h) stops the game clocks, and this title's frame timer, sub_82143998
+// (called once a frame from sub_82143AA0), waits for the game time to move: the kernel's
+// millisecond tick (KeTimeStampBundle+16, sub_8220C218) less a start, sub_82142858. So with the
+// clocks stopped it spun there and no frame was drawn (the port re-presented the last one: no
+// HUD or depth-of-field toggles, no free camera). The timer has a held state of its own: with
+// the word at +56 of its block 0x825C7A00 set it stores a zero step and does not wait:
+//      821439B4  3D60825C  lis r11,-32164
+//      821439B8  3BEB7A00  addi r31,r11,31232
+//      821439BC  817F0038  lwz r11,56(r31)
+//      821439C0  2B0B0000  cmplwi cr6,r11,0
+//      821439C4  419A0028  beq cr6,0x821439ec      not held: wait for the time to move
+// (then +8, the frame's step, and +4 are zeroed). While Photo Mode is on the hook sets +56 for
+// the call and puts the title's value back, so the world holds and frames keep being drawn.
 #include "../blitzware_common/frame_pacing.h"
 #include "log.h"
+#include "photo_mode.h"
 
 #include <ppc_recomp_shared.h>
 
 #include <cstring>
 
 extern "C" void __imp__sub_82218EF8(PPCContext& ctx, uint8_t* base);
+extern "C" void __imp__sub_82143998(PPCContext& ctx, uint8_t* base);
 
 namespace
 {
@@ -70,6 +86,10 @@ namespace
         value = _byteswap_ulong(value);
         std::memcpy(base + address, &value, 4);
     }
+
+    constexpr uint32_t kFrameTimer = 0x825C7A00;
+    constexpr uint32_t kTimerHeld = 56;
+    constexpr CodeWords kTimerCode = {0x821439B4, {0x3D60825C, 0x3BEB7A00, 0x817F0038, 0x2B0B0000, 0x419A0028}, 5};
 
     bool CodeMatches(const uint8_t* base)
     {
@@ -114,4 +134,32 @@ PPC_FUNC(sub_82218EF8)
     Store32(base, device + P::kPresentIntervalOffset, P::kIntervalImmediate);
     __imp__sub_82218EF8(ctx, base);
     Store32(base, device + P::kPresentIntervalOffset, interval);
+}
+
+PPC_FUNC(sub_82143998)
+{
+    if (!Port::Photo::Active())
+    {
+        __imp__sub_82143998(ctx, base);
+        return;
+    }
+    static const bool match = [base] {
+        for (uint32_t i = 0; i < kTimerCode.count; ++i)
+            if (const uint32_t got = Load32(base, kTimerCode.address + 4 * i); got != kTimerCode.words[i])
+            {
+                LOG_PATCH(WARN, "Photo Mode: frame timer code at %08X is %08X, expected %08X; frames stop while it is on",
+                          kTimerCode.address + 4 * i, got, kTimerCode.words[i]);
+                return false;
+            }
+        return true;
+    }();
+    if (!match)
+    {
+        __imp__sub_82143998(ctx, base);
+        return;
+    }
+    const uint32_t held = Load32(base, kFrameTimer + kTimerHeld);
+    Store32(base, kFrameTimer + kTimerHeld, 1);
+    __imp__sub_82143998(ctx, base);
+    Store32(base, kFrameTimer + kTimerHeld, held);
 }
