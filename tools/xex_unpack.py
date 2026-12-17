@@ -1,7 +1,8 @@
 """Decrypt and decompress an Xbox 360 XEX2 executable, cross-platform (CLAUDE.md §10).
 
-Usage: python -I xex_unpack.py IN.xex OUT.xex [--image IMAGE.bin]
-       python -I xex_unpack.py --check IN.xex SHA256   (exit 0 if the output has that SHA-256,
+Usage: python -I xex_unpack.py IN.xex OUT.xex [--image IMAGE.bin] [--xextool]
+       python -I xex_unpack.py --check IN.xex SHA256 [--xextool]
+                                                       (exit 0 if the output has that SHA-256,
                                                         1 if not, 77 if IN.xex is missing)
        python -I xex_unpack.py --self-test              (AES against FIPS-197's vectors)
 
@@ -24,6 +25,17 @@ The layout XexTool writes, matched byte for byte (checked against default_unpack
     header keeps its size;
   - the RSA signature is zeroed; the file format info says encryption 0 and its compression;
   - the security info's header digest is computed again over the changed header.
+With --xextool the output is XexTool's own file, byte for byte (checked on all five executables
+of the three discs, docs/phase6-groundwork.md):
+  - an LZX image is written with basic compression, not as the whole image: its 32 KiB pages
+    that are all zero become zero runs, and a run at the image's end is left out; the file
+    format info grows or shrinks to its block list, and the header data after it moves with it
+    (into the zero gap after that data, or leaving zeros there);
+  - each import library's byte at +0x24 (the high byte of its name index) is zeroed, and the
+    import digests are computed again: each library's SHA-1 (from its +4) is in the library
+    before it, the first's in the security info (+0x12C).
+Without it, an LZX image is written uncompressed, which docs/phase0.md's default_unpacked.xex
+hashes record and the build reads.
 Needs only the Python standard library (AES is implemented here). Keys: Xenia's xex_module.cc.
 """
 import hashlib
@@ -185,7 +197,7 @@ def header_digest(h, sec_off):
     return s.digest()
 
 
-def unpack(d):
+def unpack(d, xextool=False):
     pe_off, sec_off, headers = parse(d)
     opt = dict(headers)
     if FILE_FORMAT_INFO not in opt:
@@ -240,9 +252,76 @@ def unpack(d):
     struct.pack_into(">H", h, new_ffi + 4, 0)
     if compression == 2:
         struct.pack_into(">H", h, new_ffi + 6, 0)  # now uncompressed: the data is the image
+    if xextool:
+        if compression == 2:
+            data = basic_layout(h, new_ffi, data)
+        import_digests(h, new_sec)
     h[new_sec + SEC_SIGNATURE:new_sec + SEC_SIGNATURE + 0x100] = bytes(0x100)
     h[new_sec + SEC_HEADER_DIGEST:new_sec + SEC_HEADER_DIGEST + 20] = header_digest(h, new_sec)
     return bytes(h) + data, compression
+
+
+PAGE = 0x8000  # XexTool's basic compression: zero runs of whole 32 KiB pages
+
+
+def basic_layout(h, ffi, image):
+    """XexTool's basic compression of an image (h: the header, changed in place). Returns the
+    data: the image without its all-zero pages."""
+    blocks = []
+    at = 0
+    while at < len(image):
+        start = at
+        while at < len(image) and any(image[at:at + PAGE]):
+            at += PAGE
+        size = min(at, len(image)) - start
+        zeros_at = at
+        while at < len(image) and not any(image[at:at + PAGE]):
+            at += PAGE
+        blocks.append([start, size, min(at, len(image)) - zeros_at])
+    if blocks:
+        blocks[-1][2] = 0  # the zero run at the end is left out
+    old = be32(h, ffi)
+    new = struct.pack(">IHH", 8 + 8 * len(blocks), 0, 1) + b"".join(struct.pack(">II", s, z) for _, s, z in blocks)
+    # The header data that follows the file format info with no gap (allowing alignment).
+    headers = parse(bytes(h))[2]
+    end = ffi + old
+    for value, stop in sorted((v, v + (be32(h, v) if k & 0xFF == 0xFF else 4 * (k & 0xFF)))
+                              for k, v in headers if k & 0xFF not in (0, 1)):
+        if end <= value <= end + 16:
+            end = max(end, stop)
+    delta = len(new) - old
+    if delta > 0 and any(h[end:end + delta]):
+        raise XexError("no 0x%X zero bytes after the header data at 0x%X" % (delta, end))
+    moved = bytes(h[ffi + old:end])
+    h[ffi:end + max(delta, 0)] = new + moved + bytes(max(-delta, 0))
+    for i, (key, value) in enumerate(headers):
+        if key & 0xFF not in (0, 1) and ffi < value < end:
+            struct.pack_into(">I", h, 24 + 8 * i + 4, value + delta)
+    return b"".join(image[start:start + size] for start, size, _ in blocks)
+
+
+def import_digests(h, sec_off):
+    """XexTool's import libraries: each one's byte at +0x24 zeroed, the digest chain again."""
+    opt = dict(parse(bytes(h))[2])
+    if 0x103FF not in opt:
+        return
+    at = opt[0x103FF]
+    size, strings, _ = struct.unpack_from(">III", h, at)
+    libraries = []
+    p = at + 12 + strings
+    while p < at + size:
+        length = be32(h, p)
+        if length < 0x28:
+            raise XexError("an import library of 0x%X bytes at 0x%X" % (length, p))
+        libraries.append((p, length))
+        p += length
+    for p, _ in libraries:
+        h[p + 0x24] = 0
+    for i in reversed(range(len(libraries))):
+        p, length = libraries[i]
+        digest = hashlib.sha1(h[p + 4:p + length]).digest()
+        where = sec_off + 0x12C if i == 0 else libraries[i - 1][0] + 4
+        h[where:where + 20] = digest
 
 
 def lzx_image(d, ffi, data, image_size):
@@ -292,12 +371,13 @@ def loaded_image(x):
     data = x[pe_off:]
     if compression == 0:
         return data[:image_size]
-    out = bytearray()
+    out = bytearray()  # a zero run at the end may be left out (XexTool's files): padded below
     at = 0
     for i in range((info_size - 8) // 8):
         size, zeros = struct.unpack_from(">II", x, ffi + 8 + 8 * i)
         out += data[at:at + size] + bytes(zeros)
         at += size
+    out += bytes(max(image_size - len(out), 0))
     return bytes(out[:image_size])
 
 
@@ -321,14 +401,14 @@ def self_test():
 def main(argv):
     if argv[:1] == ["--self-test"]:
         return self_test()
-    if argv[:1] == ["--check"] and len(argv) == 3:
+    if argv[:1] == ["--check"] and len([a for a in argv if a != "--xextool"]) == 3:
         src, want = argv[1], argv[2].upper()
         try:
             d = open(src, "rb").read()
         except OSError:
             print("xex_unpack: %s not found (local game data); skipped" % src)
             return 77
-        out, _ = unpack(d)
+        out, _ = unpack(d, "--xextool" in argv)
         got = hashlib.sha256(out).hexdigest().upper()
         print("%s: SHA-256 %s (%s)" % (src, got, "as expected" if got == want else "expected " + want))
         return 0 if got == want else 1
@@ -342,13 +422,14 @@ def main(argv):
     src, dst = args
     d = open(src, "rb").read()
     try:
-        out, compression = unpack(d)
+        out, compression = unpack(d, "--xextool" in argv)
     except XexError as e:
         sys.exit("xex_unpack: %s: %s" % (src, e))
     with open(dst, "wb") as f:
         f.write(out)
     print("%s -> %s: %d bytes, unencrypted, %s" % (src, dst, len(out),
-          ("uncompressed", "basic compression", "uncompressed (was LZX)")[compression]))
+          ("uncompressed", "basic compression",
+           "basic compression (was LZX)" if "--xextool" in argv else "uncompressed (was LZX)")[compression]))
     print("SHA-256 %s" % hashlib.sha256(out).hexdigest().upper())
     if image:
         with open(image, "wb") as f:
