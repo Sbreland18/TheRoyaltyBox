@@ -31,6 +31,10 @@ struct CapturedDraw
     // count and primitive, not the vertex constants (they hold the camera). Instances of one
     // mesh share it; one frame can hold several draws with the same identity.
     uint64_t identity = 0;
+    // For the static geometry cache: the identity with, for a mesh drawn more than once a
+    // frame, the draw's place among them (its nth draw this frame), so that each placement of a
+    // shared mesh is tracked on its own (its bounds then tell whether it stayed put).
+    uint64_t cache_key = 0;
     bool alpha_test = false;
     // Its first texture (fetch constant 0) if that is a 2D texture: bindless texture and
     // sampler indices (Rhi::Device::TextureIndex, SamplerIndex). The game's materials take

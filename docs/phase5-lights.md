@@ -229,9 +229,25 @@ the RT cost. The DLSS RR runs render at 1131x480.
 * Sneak King's forest puts much of the ground in canopy shadow, so the level is darker with
   shadows on than in raster.
 
+### Static cache
+
+* **Opaque alpha-tested draws:** a texture's top level is checked at upload for alpha 1
+  everywhere (8_8_8_8, DXT1 without its transparent index, DXT2/3, DXT4/5). An alpha-tested draw
+  with such a texture is taken as opaque. The scene capture log counts them ("N alpha-tested
+  with an opaque texture"): 88 of 107 draws in Sneak King and 59 of 86 in Big Bumpin'.
+* **Shared meshes:** each draw has a cache key, its identity plus, for a mesh drawn more than
+  once in a frame, its order among those draws. Each placement is tracked and kept on its own.
+  If the order changes, the bounds no longer match and the placement is dropped as moved, then
+  kept again once it is still.
+* The log now gives the hit rate: the frame's opaque draws that are in the cache.
+
+| Game | Before | Now |
+|---|---|---|
+| Big Bumpin' match | 0-1 kept | 17 kept in 6 chunks (20% of opaque draws) |
+| Sneak King first level | 0 (every draw alpha-tested) | 175 kept in 37 chunks; 46-71 of the frame's 88-98 (52-72%) |
+| Pocketbike Racer race | 5 chunks | 63 kept in 5 chunks (9%), still rising after 10 s |
+
 ## Next
 
 * **Sun share per title:** Pocketbike Racer's moon needs a smaller share than the day scenes.
-* **Static cache:** Sneak King's alpha-tested draws with opaque textures; Big Bumpin's shared
-  meshes.
 * **Spot lights** in Big Bumpin' and Sneak King: find a scene that has one.

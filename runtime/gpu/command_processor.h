@@ -203,6 +203,7 @@ private:
     uint32_t BindTexture(uint32_t fetch_constant, uint32_t& sampler, uint32_t& kind);
     void LogOnce(const char* format, ...);
     static void ExpandPacked16(uint32_t format, std::vector<uint8_t>& texels);
+    static bool OpaqueTexels(Rhi::Format host_format, uint32_t format, const std::vector<uint8_t>& texels);
 
     struct GuestBuffer
     {
@@ -284,6 +285,7 @@ private:
         uint64_t identity = 0; // its top level's
         bool waiting = false;  // for its replacement's read (DirectStorage)
         bool glyph = false;    // one of the title's controller prompts (button_glyphs.h)
+        bool opaque = false;   // its top level's alpha is 1 everywhere (OpaqueTexels; ray tracing on)
     };
     struct ResolvedTexture
     {
@@ -382,6 +384,8 @@ private:
     bool m_materials_on = false; // overrides applied (graphics.ini MaterialOverrides and a materials folder)
     // Bindless texture index -> its material, for textures whose material an .ini set (CaptureDraw).
     std::unordered_map<uint32_t, MaterialOverrides::Material> m_texture_materials;
+    // Bindless indices of textures whose alpha is 1 everywhere (GuestTexture::opaque).
+    std::unordered_set<uint32_t> m_opaque_textures;
     std::unordered_map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>, GuestBuffer, KeyHash> m_guest_buffers; // kind, phys, size/count, flags, layout
     std::map<uint32_t, ResolvedTexture> m_resolved;                       // by physical base
     // Small colour resolves read back and written to guest memory (WriteBackResolves): the CPU
@@ -584,6 +588,7 @@ private:
     std::unordered_map<uint64_t, int32_t> m_package_constants;
     int m_package_constants_state = 0; // 0 not started, 1 building, 2 ready
     uint32_t m_emissive_draws = 0;
+    uint32_t m_opaque_alpha_tested = 0; // this frame's alpha-tested draws taken as opaque
     void EndCaptureFrame(uint64_t swap_index);
     static constexpr uint32_t kCaptureBytes = 32u << 20; // each: 1M vertices (Rhi::kCapturedVertexBytes)
     SceneObserver* m_observer = nullptr;

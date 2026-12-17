@@ -247,9 +247,10 @@ private:
     [[maybe_unused]] uint64_t m_shadow_history_queries = 0;
     // Static geometry cache (docs/phase5-rt.md "Static geometry cache"). The frame's BVH holds
     // only what the camera drew, so geometry off screen casts no shadow. Every frame a compute
-    // pass finds each captured draw's world bounds, read back a few frames later. A draw whose
-    // identity (CapturedDraw::identity) is its own in the frame (not an instance of a shared
-    // mesh) and whose bounds stayed put for kStaticFrames frames is copied out of the capture
+    // pass finds each captured draw's world bounds, read back a few frames later. An opaque draw,
+    // by its cache key (CapturedDraw::cache_key: its identity, and for a shared mesh's
+    // placements their order in the frame), whose bounds stayed put for kStaticFrames frames is
+    // copied out of the capture
     // buffer into a chunk (the frame's new such draws) with its own BLAS, built once for
     // tracing, and placed in the TLAS (instance mask 4) every frame after, on screen or not, for
     // the rays that only ask whether something is there (shadows, AO, GI's shadow rays). It is

@@ -2069,7 +2069,7 @@ Rhi::Texture* RtScene::OnSceneCaptured(const CapturedScene& scene)
     uint32_t sky = 0;
     for (const CapturedDraw& d : scene.draws)
     {
-        if (const auto t = m_tracks.find(d.identity); t != m_tracks.end() && t->second.sky && t->second.frame + 60 > m_frames + 1)
+        if (const auto t = m_tracks.find(d.cache_key); t != m_tracks.end() && t->second.sky && t->second.frame + 60 > m_frames + 1)
         {
             sky++;
             continue;
@@ -2200,7 +2200,7 @@ void RtScene::RequestBounds(const CapturedScene& scene, const std::vector<const 
             break;
         ranges.push_back(d->first_vertex);
         ranges.push_back(d->vertex_count);
-        read.draws.push_back(d->identity);
+        read.draws.push_back(d->cache_key);
     }
     m_device.UploadBuffer(*m_bounds_ranges, 0, ranges.data(), uint32_t(ranges.size() * 4));
     const uint32_t constants[4] = {uint32_t(read.draws.size()), 0, 0, 0};
@@ -2239,19 +2239,21 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
     for (int i = 0; i < 3; i++)
         m_last_eye[i] = scene.camera.eye[i];
 
-    // The frame's draws that are their identity's only one (not instances of a shared mesh).
+    // The frame's draws, each by its cache key (CapturedDraw::cache_key: a shared mesh's
+    // placements by their order); the opaque ones can be kept.
     std::unordered_map<uint64_t, uint32_t> counts;
     for (const CapturedDraw& d : scene.draws)
         counts[d.identity]++;
     std::vector<const CapturedDraw*> own, bounded;
     for (const CapturedDraw& d : scene.draws)
     {
-        if (counts[d.identity] == 1 && !d.alpha_test && d.vertex_count >= 3)
+        if (d.vertex_count < 3)
+            continue;
+        if (!d.alpha_test)
             own.push_back(&d);
-        else if (counts[d.identity] > 1)
+        if (counts[d.identity] > 1)
             m_cache_shared++;
-        if (counts[d.identity] == 1 && d.vertex_count >= 3)
-            bounded.push_back(&d); // their bounds also find the sky (Track::sky)
+        bounded.push_back(&d); // their bounds also find the sky (Track::sky)
     }
 
     const float far_plane = FarPlane(scene.camera);
@@ -2317,7 +2319,7 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
     std::vector<const CapturedDraw*> fresh;
     for (const CapturedDraw* d : own)
     {
-        if (auto it = m_cached.find(d->identity); it != m_cached.end())
+        if (auto it = m_cached.find(d->cache_key); it != m_cached.end())
         {
             it->second.last_seen = now;
             it->second.missing = 0;
@@ -2325,7 +2327,7 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
                 m_chunks[it->second.chunk]->last_seen = now;
             continue;
         }
-        const auto t = m_tracks.find(d->identity);
+        const auto t = m_tracks.find(d->cache_key);
         if (t == m_tracks.end() || t->second.stable < kStaticFrames || t->second.frame + 8 < now || t->second.dropped >= kMaxDrops)
             continue;
         if (t->second.near)
@@ -2427,24 +2429,28 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
     }
     if ((now % 600) == 1)
     {
-        size_t stable = 0, tracked = 0;
+        size_t stable = 0, tracked = 0, kept = 0;
         for (const CapturedDraw* d : own)
-            if (const auto t = m_tracks.find(d->identity); t != m_tracks.end())
+        {
+            if (const auto t = m_tracks.find(d->cache_key); t != m_tracks.end())
                 tracked++, stable += t->second.stable >= kStaticFrames ? 1 : 0;
+            kept += m_cached.count(d->cache_key);
+        }
         size_t skies = 0;
         for (const CapturedDraw* d : bounded)
-            if (const auto t = m_tracks.find(d->identity); t != m_tracks.end() && t->second.sky)
+            if (const auto t = m_tracks.find(d->cache_key); t != m_tracks.end() && t->second.sky)
                 skies++;
         LOG_RT(INFO,
-               "Static cache: this frame %zu draws, %zu their mesh's only one, %zu with bounds back, %zu still for %u frames; "
-               "%zu sky domes (far plane %.0f)",
-               scene.draws.size(), own.size(), tracked, stable, kStaticFrames, skies, far_plane);
+               "Static cache: this frame %zu draws, %zu opaque, %zu with bounds back, %zu still for %u frames, %zu kept (hit rate "
+               "%.0f%%); %zu sky domes (far plane %.0f)",
+               scene.draws.size(), own.size(), tracked, stable, kStaticFrames, kept, own.empty() ? 0.0 : 100.0 * double(kept) / double(own.size()),
+               skies, far_plane);
         size_t chunks = 0;
         for (const std::unique_ptr<Chunk>& c : m_chunks)
             chunks += c != nullptr ? 1 : 0;
         LOG_RT(INFO,
-               "Static cache: %zu draws kept in %zu chunks, %.1f MB; dropped %llu moved, %llu missing in view; not kept: %llu "
-               "draws of shared meshes, %llu near the eye",
+               "Static cache: %zu draws kept in %zu chunks, %.1f MB; dropped %llu moved, %llu missing in view; %llu placements "
+               "of shared meshes seen; not kept: %llu near the eye",
                m_cached.size(), chunks, double(m_cache_bytes) / (1 << 20), static_cast<unsigned long long>(m_cache_moved),
                static_cast<unsigned long long>(m_cache_missing), static_cast<unsigned long long>(m_cache_shared),
                static_cast<unsigned long long>(m_cache_near));
@@ -2485,7 +2491,7 @@ void RtScene::MakeChunk(const CapturedScene& scene, const std::vector<const Capt
         g.offset = at * Rhi::kCapturedVertexBytes;
         g.vertex_count = d->vertex_count;
         list.push_back(g);
-        chunk->draws.push_back(d->identity);
+        chunk->draws.push_back(d->cache_key);
         at += d->vertex_count;
     }
     bool built = false;
@@ -2503,8 +2509,8 @@ void RtScene::MakeChunk(const CapturedScene& scene, const std::vector<const Capt
         c.first_vertex = at;
         c.vertex_count = d->vertex_count;
         c.last_seen = m_frames + 1;
-        c.bounds = m_tracks[d->identity].bounds;
-        m_cached[d->identity] = c;
+        c.bounds = m_tracks[d->cache_key].bounds;
+        m_cached[d->cache_key] = c;
         at += d->vertex_count;
     }
     chunk->last_seen = m_frames + 1;

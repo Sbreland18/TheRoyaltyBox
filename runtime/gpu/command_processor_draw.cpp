@@ -1890,6 +1890,10 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
             m_texture_materials[index] = gt.material;
         else if (!m_texture_materials.empty())
             m_texture_materials.erase(index);
+        if (gt.opaque)
+            m_opaque_textures.insert(index);
+        else if (!m_opaque_textures.empty())
+            m_opaque_textures.erase(index);
         return index;
     };
     // Checked once per frame: re-uploaded only when the guest bytes' hash changes.
@@ -1952,6 +1956,8 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
             // and material; --dump-textures writes it out (not a texture that keeps changing).
             const MaterialOverrides::Image* image = nullptr;
             gt.material = {};
+            if (z == 0)
+                gt.opaque = m_observer != nullptr && dimension == 1 && OpaqueTexels(host_format, format, texels);
             const bool packed16 = format == 3 || format == 4 || format == 15; // texels not yet expanded to host_format
             if (z == 0 && dimension == 1 && m_materials.Active() && !packed16)
             {
@@ -2009,6 +2015,50 @@ uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& 
 // 16-bit packed colour texels (little-endian after the endian swap) expanded in place to
 // 8_8_8_8, component 0 in the low bits as in Xenia's load shaders: k_1_5_5_5 (3) x 0-4, y 5-9,
 // z 10-14, w 15; k_5_6_5 (4) x 0-4, y 5-10, z 11-15, w = 1; k_4_4_4_4 (15) four nibbles.
+// True if every texel's alpha is 1: 8_8_8_8 (alpha 255), DXT1 (no block in its
+// three-colour-and-transparent mode, or none using that index), DXT2/3 (every nibble 15), DXT4/5
+// (both alpha endpoints 255). Other formats: false.
+bool CommandProcessor::OpaqueTexels(Rhi::Format host_format, uint32_t format, const std::vector<uint8_t>& texels)
+{
+    if (texels.empty())
+        return false;
+    switch (host_format)
+    {
+    case Rhi::Format::R8G8B8A8_UNORM:
+        if (format != 6)
+            return false;
+        for (size_t i = 3; i < texels.size(); i += 4)
+            if (texels[i] != 255)
+                return false;
+        return true;
+    case Rhi::Format::BC1_UNORM:
+        for (size_t b = 0; b + 8 <= texels.size(); b += 8)
+        {
+            const uint32_t c0 = texels[b] | texels[b + 1] << 8, c1 = texels[b + 2] | texels[b + 3] << 8;
+            if (c0 > c1)
+                continue;
+            for (int i = 0; i < 4; i++)
+                for (int k = 0; k < 8; k += 2)
+                    if (((texels[b + 4 + i] >> k) & 3) == 3)
+                        return false;
+        }
+        return true;
+    case Rhi::Format::BC2_UNORM:
+        for (size_t b = 0; b + 16 <= texels.size(); b += 16)
+            for (int i = 0; i < 8; i++)
+                if (texels[b + i] != 0xFF)
+                    return false;
+        return true;
+    case Rhi::Format::BC3_UNORM:
+        for (size_t b = 0; b + 16 <= texels.size(); b += 16)
+            if (texels[b] != 0xFF || texels[b + 1] != 0xFF)
+                return false;
+        return true;
+    default:
+        return false;
+    }
+}
+
 void CommandProcessor::ExpandPacked16(uint32_t format, std::vector<uint8_t>& texels)
 {
     const size_t count = texels.size() / 2;
@@ -2713,6 +2763,7 @@ void CommandProcessor::CaptureDraw(const Geometry& g, const CompiledShader& vs, 
         m_captured.draws.clear();
         m_captured.vertex_count = 0;
         m_emissive_draws = 0;
+        m_opaque_alpha_tested = 0;
         m_capture_keys.clear();
         m_capture_skipped = 0;
         m_capture_camera = Video::GetSceneCamera(m_last_swap + 1, m_captured.camera) &&
@@ -2842,6 +2893,13 @@ void CommandProcessor::CaptureDraw(const Geometry& g, const CompiledShader& vs, 
         break;
     }
     d.has_texture = d.texture != 0;
+    // An alpha test cannot cut a draw whose texture's alpha is 1 everywhere (Sneak King turns it
+    // on for every draw): it is opaque for ray tracing (the opaque structures, the static cache).
+    if (d.alpha_test && d.has_texture && m_opaque_textures.count(d.texture) != 0)
+    {
+        d.alpha_test = false;
+        m_opaque_alpha_tested++;
+    }
     if (const auto m = m_texture_materials.find(d.texture); d.has_texture && m != m_texture_materials.end())
     {
         d.roughness = m->second.roughness;
@@ -2867,10 +2925,19 @@ void CommandProcessor::EndCaptureFrame(uint64_t swap_index)
     m_captured.height = RenderHeight();
     m_captured.frame_texture = m_front;
     FlushRegisterLights(swap_index);
+    {
+        std::unordered_map<uint64_t, uint32_t> nth;
+        for (CapturedDraw& d : m_captured.draws)
+        {
+            const uint32_t n = nth[d.identity]++;
+            d.cache_key = n == 0 ? d.identity : XXH3_64bits_withSeed(&d.identity, sizeof(d.identity), n);
+        }
+    }
     Video::GetSceneLights(swap_index, m_captured.lights);
     if ((m_capture_frames++ % 600) == 0)
-        LOG_GPU(INFO, "Scene capture: frame %llu, %zu draws (%u emissive), %u triangles, %zu lights%s",
-                static_cast<unsigned long long>(swap_index), m_captured.draws.size(), m_emissive_draws, m_captured.vertex_count / 3,
+        LOG_GPU(INFO, "Scene capture: frame %llu, %zu draws (%u emissive, %u alpha-tested with an opaque texture), %u triangles, %zu lights%s",
+                static_cast<unsigned long long>(swap_index), m_captured.draws.size(), m_emissive_draws, m_opaque_alpha_tested,
+                m_captured.vertex_count / 3,
                 m_captured.lights.size(),
                 m_capture_skipped != 0 ? (", " + std::to_string(m_capture_skipped) + " left out (buffer full)").c_str() : "");
     if (Rhi::Texture* view = m_observer->OnSceneCaptured(m_captured))
