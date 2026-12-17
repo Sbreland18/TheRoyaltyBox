@@ -68,8 +68,11 @@ public:
     // drawn below the logical size (upscaler modes).
     // object_motion: the logical-size per-object motion target (R16G16B16A16_FLOAT), copied
     // over the same rectangle; nullptr without per-object motion.
+    // depth_scale, depth_offset: the scene draws' viewport z (depth = scale * clip z + offset):
+    // the copy holds clip z, 0 near .. 1 far, for a title with inverted depth too (Big Bumpin':
+    // scale -1, offset 1, depth function greater-equal, cleared to 0).
     void CaptureDepth(Rhi::Texture& depth, const Rhi::Rect& rect, uint32_t width, uint32_t height,
-                      Rhi::Texture* object_motion = nullptr);
+                      Rhi::Texture* object_motion = nullptr, float depth_scale = 1.0f, float depth_offset = 0.0f);
     // The same copy into a texture of its own, for ray-traced shadows while the scene is still
     // being drawn (it does not count as the frame's scene depth). Null on failure (logged).
     Rhi::Texture* CopyDepthForShadows(Rhi::Texture& depth, const Rhi::Rect& rect, uint32_t width, uint32_t height);

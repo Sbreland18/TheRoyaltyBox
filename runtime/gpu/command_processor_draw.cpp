@@ -1290,6 +1290,17 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     // resolve, depth-tested and written too). So the band's depth is copied there, before the
     // clear, once the band has drawn with the scene camera; what follows in the band is the
     // overlay (m_tile_overlay: no scene draws, not jittered) until the band's resolve.
+    // A tile counts towards the scene (NoteSceneColourResolve) and its depth is the scene's only
+    // once it has drawn with the scene camera: Big Bumpin' clears its full-size colour and depth
+    // copies first, tile by tile (a clear rectangle and a colour and a depth resolve per tile).
+    if (!m_scene_resolved && !m_tile_overlay && prim != 0x08 && desc.depth_test && SceneCameraDraw())
+    {
+        m_tile_scene_drawn = true;
+        // Its viewport z, for the scene depth copies (SceneBuffers::CaptureDepth).
+        const uint32_t vte = R(PA_CL_VTE_CNTL);
+        m_scene_depth_scale = (vte & (1u << 4)) != 0 ? RegFloat(PA_CL_VPORT_XSCALE + 4) : 1.0f;
+        m_scene_depth_offset = (vte & (2u << 4)) != 0 ? RegFloat(PA_CL_VPORT_XSCALE + 5) : 0.0f;
+    }
     if (!m_title_depth_resolved && !m_scene_resolved && !m_tile_overlay && m_depth != nullptr)
     {
         if (prim == 0x08 && desc.depth_write && desc.depth_func == Rhi::CompareFunc::Always)
@@ -1297,9 +1308,12 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
             if (m_scene_draws_in_tile > 0)
             {
                 m_scene.CaptureDepth(*m_depth, scissor, scaled ? m_render_size[0] : RenderWidth(), scaled ? m_render_size[1] : RenderHeight(),
-                                     m_object_motion ? m_object_motion_rt.get() : nullptr);
+                                     m_object_motion ? m_object_motion_rt.get() : nullptr, m_scene_depth_scale, m_scene_depth_offset);
                 m_tile_overlay = true;
-                m_overlay_in_tiles = true; // UpdateUpscaler: no render-size modes for this title
+                // A scene of its own before the clear (Pocketbike Racer: hundreds of draws a band),
+                // not Big Bumpin's menus (bands of one model each, then a clear and the menu).
+                if (m_scene_draws_in_tile >= 16)
+                    m_overlay_this_frame = true; // EndFrame: m_overlay_in_tiles once seen 30 frames running
             }
             m_scene_draws_in_tile = 0;
         }
@@ -1985,7 +1999,7 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
     {
         if (!m_title_depth_resolved && !m_scene_resolved && !m_tile_overlay && m_scene_draws_in_tile > 0 && m_depth != nullptr)
             m_scene.CaptureDepth(*m_depth, read_rect, scaled ? m_render_size[0] : RenderWidth(), scaled ? m_render_size[1] : RenderHeight(),
-                                 m_object_motion ? m_object_motion_rt.get() : nullptr);
+                                 m_object_motion ? m_object_motion_rt.get() : nullptr, m_scene_depth_scale, m_scene_depth_offset);
         m_scene_draws_in_tile = 0;
         m_tile_overlay = false;
     }
@@ -2015,10 +2029,11 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
             PackDepth(*rt.texture, *rt.depth, rect);
         // The scene's depth (full-size resolves; the shadow map and other small targets are not)
         // for the scene buffers export at the swap, at the scene's render resolution.
-        if (pitch == RenderWidth() && height == RenderHeight())
+        if (pitch == RenderWidth() && height == RenderHeight() && m_tile_scene_drawn)
         {
+            m_tile_scene_drawn = false;
             m_scene.CaptureDepth(*m_depth, read_rect, scaled ? m_render_size[0] : RenderWidth(), scaled ? m_render_size[1] : RenderHeight(),
-                                 m_object_motion ? m_object_motion_rt.get() : nullptr);
+                                 m_object_motion ? m_object_motion_rt.get() : nullptr, m_scene_depth_scale, m_scene_depth_offset);
             m_title_depth_resolved = true;
         }
     }
@@ -2119,13 +2134,17 @@ void CommandProcessor::CarryBandClear()
 //   Pocketbike Racer (21:9): three full-width bands, (0,0)-(1696,256), (0,256)-(1696,512),
 //     (0,512)-(1696,720), copy control 00100360 (colour and depth cleared), no depth resolve;
 //     then the half-size bloom passes (848x360) and the composite into another texture.
-// So the scene is complete once resolves into the frame's first full-size colour target have
-// covered the whole screen, whatever the tiles' shape: the upscaler takes it there, and the
-// passes before run at the render resolution. (Condemned 2, which this renderer came from,
+// Big Bumpin' (21:9: six tiles, 640x480 and 416x480 over 640x240 and 416x240) first clears its
+// full-size targets the same way, a clear rectangle and the two resolves per tile, two or three
+// times a frame between its reflection and glow passes; those tiles drew nothing with the scene
+// camera (m_tile_scene_drawn) and do not count.
+// So the scene is complete once resolves of tiles drawn with the scene camera into the frame's
+// first such full-size colour target have covered the whole screen, whatever the tiles' shape:
+// the upscaler takes it there, and the passes before run at the render resolution. (Condemned 2, which this renderer came from,
 // resolved each tile twice, its post-processing in between; that title is not in this repo.)
 void CommandProcessor::NoteSceneColourResolve(uint32_t base, int32_t left, int32_t top, int32_t right, int32_t bottom)
 {
-    if (m_scene_resolved || right <= left || bottom <= top)
+    if (m_scene_resolved || !m_tile_scene_drawn || right <= left || bottom <= top)
         return;
     if (m_scene_colour_base == 0)
         m_scene_colour_base = base;
@@ -2171,15 +2190,24 @@ void CommandProcessor::NoteSceneSurface(uint32_t prim, const Rhi::PipelineDesc& 
         LOG_GPU(INFO, "Scene surface: rows %u pixels wide (surface %08X)", SurfaceRow(), R(Reg::RB_SURFACE_INFO));
 }
 
-// A predicated tile's window scissor (PA_SC_WINDOW_SCISSOR_TL/BR, logical coordinates as in
-// RenderDraw): the whole height (tiles side by side, Condemned 2) or the whole width (bands one
-// above the other: Pocketbike Racer at 21:9, (0,0)-(1696,256), (0,256)-(1696,512),
-// (0,512)-(1696,720)). The shadow map and other small targets are neither.
+// A predicated tile of the screen: its window scissor (PA_SC_WINDOW_SCISSOR_TL/BR, logical
+// coordinates as in RenderDraw) is the whole height (tiles side by side, Condemned 2) or the
+// whole width (bands one above the other: Pocketbike Racer at 21:9, (0,0)-(1696,256),
+// (0,256)-(1696,512), (0,512)-(1696,720)); or the tiles form a grid (Big Bumpin' at 21:9:
+// (0,0)-(640,480), (640,0)-(1280,480), (1280,0)-(1696,480) over the same at 480-720), and the
+// draw's viewport is the whole screen (PA_CL_VPORT_XSCALE / YSCALE, 848 and -360 there). The
+// shadow map, the reflections and the other small targets are none of these.
 bool CommandProcessor::SceneTileScissor() const
 {
     const uint32_t tl = R(Reg::PA_SC_WINDOW_SCISSOR_TL), br = R(Reg::PA_SC_WINDOW_SCISSOR_BR);
     const uint32_t left = tl & 0x3FFF, top = (tl >> 16) & 0x3FFF, right = br & 0x3FFF, bottom = (br >> 16) & 0x3FFF;
-    return (top == 0 && bottom >= RenderHeight()) || (left == 0 && right >= RenderWidth());
+    if ((top == 0 && bottom >= RenderHeight()) || (left == 0 && right >= RenderWidth()))
+        return true;
+    const uint32_t vte = R(Reg::PA_CL_VTE_CNTL);
+    if ((vte & 5u) != 5u || right > RenderWidth() || bottom > RenderHeight())
+        return false;
+    const float half_width = std::fabs(RegFloat(Reg::PA_CL_VPORT_XSCALE)), half_height = std::fabs(RegFloat(Reg::PA_CL_VPORT_XSCALE + 2));
+    return 2.0f * half_width >= float(RenderWidth()) - 1.0f && 2.0f * half_height >= float(RenderHeight()) - 1.0f;
 }
 
 bool CommandProcessor::SceneCameraDraw() const

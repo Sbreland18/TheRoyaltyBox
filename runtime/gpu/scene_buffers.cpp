@@ -28,7 +28,7 @@ cbuffer PassConstants : register(b1, space4)
     row_major float4x4 g_ClipToRelWorld; // clip -> world position relative to the eye (homogeneous)
     row_major float4x4 g_ClipToPrevClip; // clip -> the previous frame's clip
     float4 g_Size;                       // width, height, 1 / width, 1 / height
-    float4 g_Params;                     // x: debug view, y: near plane
+    float4 g_Params;                     // x: debug view, y: near plane; depth copy: z, w the title's depth = z * clip z + w
     float4 g_Jitter;                     // xy: this frame's camera jitter (pixels), zw: the previous frame's
 };
 cbuffer SharedConstants : register(b2, space4)
@@ -63,8 +63,9 @@ float3 RelPos(int2 p, out bool valid)
 float4 main(float4 pos : SV_Position) : SV_Target
 {
     int2 p = int2(pos.xy);
-#if PASS == 0 // copy the logical depth target
-    return g_Textures[g_Depth].Load(int3(p, 0)).r;
+#if PASS == 0 // copy the logical depth target, as clip z / w (0 near .. 1 far: not inverted)
+    float d = g_Textures[g_Depth].Load(int3(p, 0)).r;
+    return g_Params.z != 0 ? (d - g_Params.w) / g_Params.z : d;
 #elif PASS == 1 // linear depth: clip w = 1 / w of the reconstructed homogeneous position
     float d = Depth(p);
     float w = mul(g_ClipToRelWorld, Clip(p, d)).w;
@@ -344,13 +345,15 @@ void SceneBuffers::RunPass(Pass pass, Rhi::Texture& target, const void* constant
 }
 
 void SceneBuffers::CaptureDepth(Rhi::Texture& depth, const Rhi::Rect& rect, uint32_t width, uint32_t height,
-                                Rhi::Texture* object_motion)
+                                Rhi::Texture* object_motion, float depth_scale, float depth_offset)
 {
     if (!EnsureTextures(width, height))
         return;
     Rhi::ScopedMarker marker(*m_device, "Scene buffers: depth copy");
     PassConstants c = {};
     SetSize(c, *m_depth);
+    c.params[2] = depth_scale;
+    c.params[3] = depth_offset;
     const uint32_t indices[kIndexCount] = {m_device->TextureIndex(depth, Rhi::Swizzle{})};
     RunPass(kCopyDepth, *m_depth, &c, sizeof(c), indices, &rect);
     m_depth_captured = true;

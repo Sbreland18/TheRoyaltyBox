@@ -436,8 +436,12 @@ private:
     bool m_scene_resolved = false;     // the scene colour is resolved over the whole screen
     bool m_title_depth_resolved = false; // the title resolved its scene depth this frame
     uint32_t m_scene_draws_in_tile = 0;  // scene-camera draws since the tile's depth was copied
+    float m_scene_depth_scale = 1.0f, m_scene_depth_offset = 0.0f; // the scene draws' viewport z
+    bool m_tile_scene_drawn = false;     // the tile being drawn has drawn with the scene camera
     bool m_tile_overlay = false;         // the tile's scene is done; its 2D overlay is being drawn
-    bool m_overlay_in_tiles = false;     // seen once: the title draws its HUD inside its tiles
+    bool m_overlay_in_tiles = false;     // the title draws its HUD inside its tiles (30 frames running)
+    bool m_overlay_this_frame = false;   // a tile of this frame had a depth clear after its scene
+    uint32_t m_overlay_frames = 0;       // frames running with one
     // Vertical predicated tiling (the BK titles): a band's last resolve clears its eDRAM (copy
     // control colour clear), and the next band, drawn with the window offset moved up by the
     // band's height, starts in that cleared eDRAM. The logical target keeps each band at its own
