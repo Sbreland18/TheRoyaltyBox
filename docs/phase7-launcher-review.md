@@ -140,3 +140,43 @@ Round 63 finished these (below).
   * The About screen keeps the fan-made disclaimer and AboutSlint.
 * **Not moved:** an older data folder's shared `<data>/mods` library is not moved into the
   per-game libraries. Add those mods again on the game they are for.
+
+## Round 64: install, logs, updates, download page, mod migration
+
+* **Install and profiles:**
+  * Install (per user, no admin) puts the launcher in `%LOCALAPPDATA%\BKTrilogyLauncher`, with
+    Start Menu and Desktop shortcuts. Run Portable keeps everything beside the exe. Profiles
+    are shared across the trilogy (`profiles\<name>\<title>\`).
+  * Uninstall removes the shortcuts, builds, logs, trash, Steam icons and source. "Keep
+    profiles & mods" keeps the profiles, saves, the per-game mod libraries (`games\`) and
+    launcher.ini; otherwise they go too.
+  * A new install makes `games\`, not the old shared `mods\`.
+  * Run in scratch roots (`--local-appdata`, `--shortcut-dir`): install → uninstall
+    (keep) → reinstall (kept data still there) → uninstall (remove). The folder was gone
+    afterwards.
+* **Save All Logs:**
+  * The zip now holds the launcher's own log (`logs\launcher.log`: start, builds, launches,
+    installs, Steam, mod moves).
+  * It also holds every game's own log beside its exe (`games/<title>.log`), crash dumps,
+    and each profile's per-title settings and `mods.txt`. Never saves.
+  * `--save-logs MS --logs-to FILE` is a test switch.
+* **Updates:**
+  * For the launcher's own clone, nothing changes: it fetches, then lists the changelog, and
+    Update checks out the exact commit. A developer checkout is now only asked: `git
+    ls-remote` for the highest `v*` tag (version order, peeled commits) or the Nightly branch
+    (launcher.ini `NightlyBranch`, default `main`).
+  * Nothing is fetched into a developer checkout. Its changelog is listed only when it
+    already has the commits.
+  * There are no binary downloads and no tags or releases.
+* **Download page** (`launcher/web/`): a tile for each of the three games in its launcher
+  accent, with its procedural emblem.
+  * Kept from before: OS-aware buttons, Stable / Nightly, the bring-your-own-copies notice,
+    and unsigned-binary guidance.
+  * New: a SHA256SUMS link per channel, and a Linux / Steam Deck section with
+    `libxkbcommon-x11` package commands. Built, not hosted.
+* **Old mods** (`migrate.rs`):
+  * Mods in an older install's shared `<data>\mods` are offered on the Mods & Tools page.
+  * Each one's game is guessed from files only one title's dump has, then from top folders
+    only one title has, then from its name. Otherwise the player picks.
+  * "Move all guessed" moves them in the active profile's old load order. Each mod keeps its
+    active state per profile, and a name already taken gets a number.

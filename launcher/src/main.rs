@@ -16,6 +16,8 @@
 //!   --choose install|portable|later   press that choice at start (tests)
 //!   --start-build MS  press Build All Owned MS milliseconds after start (tests)
 //!   --steam-vdf FILE  Add to Steam writes FILE in place of Steam's own lists (tests)
+//!   --save-logs MS [--logs-to FILE]  press Save All Logs MS milliseconds after start, writing
+//!                     FILE in place of a zip on the Desktop (tests)
 //!   --add-to-steam MS  press Add to Steam MS milliseconds after start (with --steam-vdf; tests)
 //!   --launch [--game ID]  start a title (bigbumpin, pocketbikeracer, sneakking; else the first
 //!                     one built) with the active profile and exit (the Steam shortcut)
@@ -37,6 +39,7 @@ mod setup_ui;
 mod pipeline;
 mod step3;
 mod logs;
+mod migrate;
 mod mods;
 mod modules;
 mod steam;
@@ -162,6 +165,7 @@ fn main() -> Result<(), slint::PlatformError> {
         Some("later") => app.invoke_setup_later(),
         _ => {}
     }
+    logs::note(&layout.root, &format!("BK Trilogy launcher {} started: {}", env!("CARGO_PKG_VERSION"), app.get_mode_text()));
     step3::install(&app, layout.root.clone());
     tools_ui::install(
         &app,
@@ -170,6 +174,7 @@ fn main() -> Result<(), slint::PlatformError> {
             steam_vdf: arg_value("--steam-vdf").map(Into::into),
             layout: (*layout).clone(),
             shortcut_dirs,
+            logs_target: arg_value("--logs-to").map(Into::into),
         },
     );
     // The look: launcher.ini ReducedMotion / HighContrast / LightTray (--high-contrast forces it on).
@@ -289,6 +294,16 @@ fn main() -> Result<(), slint::PlatformError> {
         check_timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
             if let Some(app) = weak.upgrade() {
                 app.invoke_check_updates();
+            }
+        });
+    }
+    let logs_timer = Timer::default();
+    if let Some(ms) = arg_value("--save-logs").and_then(|v| v.parse::<u64>().ok()) {
+        let weak = app.as_weak();
+        logs_timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
+            if let Some(app) = weak.upgrade() {
+                app.invoke_save_logs();
+                eprintln!("save logs: {}", app.get_tools_status());
             }
         });
     }

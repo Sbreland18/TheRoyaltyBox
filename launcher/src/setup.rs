@@ -81,7 +81,7 @@ pub fn detect(exe_dir: &Path, local_app_data: &Path) -> Layout {
 }
 
 fn make_tree(root: &Path) -> io::Result<()> {
-    for dir in ["profiles", "builds", "mods", "logs"] {
+    for dir in ["profiles", "builds", "games", "logs"] {
         fs::create_dir_all(root.join(dir))?;
     }
     if !root.join(SETTINGS).is_file() {
@@ -139,8 +139,9 @@ pub fn make_portable(layout: &Layout) -> io::Result<()> {
 }
 
 /// Uninstall (installed mode): removes the shortcuts that point at the installed launcher,
-/// the builds, logs, trash and the launcher's source clone, and, unless `keep_profiles`, the
-/// profiles (saves, settings), the mod library and launcher.ini. The running launcher itself
+/// the builds, logs, trash, Steam icons and the launcher's source clone, and, unless
+/// `keep_profiles`, the profiles (saves, settings), the per-game mod libraries
+/// (`games\<title>\mods`), an older shared mod library and launcher.ini. The running launcher itself
 /// is removed after it exits (see `remove_after_exit`). Returns what it did, one line each.
 pub fn uninstall(layout: &Layout, shortcut_dirs: &[PathBuf], keep_profiles: bool) -> io::Result<Vec<String>> {
     if layout.mode == Mode::Portable {
@@ -155,9 +156,9 @@ pub fn uninstall(layout: &Layout, shortcut_dirs: &[PathBuf], keep_profiles: bool
             done.push(format!("removed shortcut {}", link.display()));
         }
     }
-    let mut parts = vec!["builds", "logs", "trash", "source"];
+    let mut parts = vec!["builds", "logs", "trash", "source", "icons"];
     if !keep_profiles {
-        parts.extend(["profiles", "mods", SETTINGS]);
+        parts.extend(["profiles", "games", "mods", SETTINGS]);
     }
     for part in parts {
         let path = layout.install_dir.join(part);
@@ -497,8 +498,12 @@ mod tests {
         let installed = detect(&layout.install_dir, &lad);
         assert_eq!(installed.mode, Mode::Installed);
         fs::create_dir_all(installed.root.join("builds").join("current")).unwrap();
+        fs::create_dir_all(installed.root.join("games").join("sneakking").join("mods").join("Crown HUD")).unwrap();
+        fs::create_dir_all(installed.root.join("icons")).unwrap();
 
         uninstall(&installed, &dirs, true).unwrap();
+        assert!(installed.root.join("games").join("sneakking").join("mods").is_dir(), "mods kept");
+        assert!(!installed.root.join("icons").exists());
         assert!(!shortcuts[0].join(SHORTCUT_NAME).exists() && !shortcuts[1].join(SHORTCUT_NAME).exists());
         assert!(t.join("Other").join(SHORTCUT_NAME).exists());
         assert!(!installed.root.join("builds").exists());
@@ -506,6 +511,7 @@ mod tests {
 
         uninstall(&installed, &dirs, false).unwrap();
         assert!(!installed.root.join("profiles").exists() && !installed.root.join("launcher.ini").exists());
+        assert!(!installed.root.join("games").exists(), "per-game mods removed");
         #[cfg(windows)]
         assert!(installed.install_dir.join(EXE_NAME).is_file(), "the exe goes after exit");
 

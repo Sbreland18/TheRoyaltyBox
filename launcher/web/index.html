@@ -68,6 +68,15 @@
   ol.steps li::before { content: "0" counter(s); position: absolute; left: 0; top: 6px; font: 700 28px var(--display); color: var(--dim); }
   footer { margin-top: 48px; font-size: 13px; color: var(--dim); display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
   .badge { display: inline-block; border: 1px solid var(--line); padding: 4px 10px; font: 12px var(--mono); color: var(--dim); text-decoration: none; }
+  /* The three games, each in its own colour (the launcher's accents). */
+  .games { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 24px 0 8px; }
+  .game { border: 1px solid var(--line); background: var(--bg1); padding: 14px; display: flex; gap: 14px; align-items: center; }
+  .game img { width: 64px; height: 64px; border-radius: 12px; }
+  .game .name { font: 700 20px var(--display); letter-spacing: 1px; text-transform: uppercase; }
+  .game .tag { font: 12px var(--mono); color: var(--dim); }
+  .game.bb { border-top: 4px solid #E0245E; } .game.pbr { border-top: 4px solid #FF7A00; } .game.sk { border-top: 4px solid #1E2F6E; }
+  body.plain .game { border-top: 1px solid #fff; }
+  .sumslink { font: 13px var(--mono); }
   .toggle { background: transparent; border: 1px solid var(--line); color: var(--dim); font: 12px var(--mono); padding: 4px 10px; cursor: pointer; }
 </style>
 </head>
@@ -77,6 +86,12 @@
   <h1>BK Trilogy</h1>
   <p class="dim">Big Bumpin', Pocketbike Racer and Sneak King as native x86-64 PC ports, built on your PC from your
     own Xbox 360 copies, with ray and path tracing, HDR10, modern upscalers and an unlocked frame rate.</p>
+
+  <div class="games" aria-label="The three games">
+    <div class="game bb"><img src="icons/bigbumpin.png" alt=""><div><div class="name">Big Bumpin'</div><div class="tag">Bumper-car brawls in the arena</div></div></div>
+    <div class="game pbr"><img src="icons/pocketbikeracer.png" alt=""><div><div class="name">Pocketbike Racer</div><div class="tag">Mini-moto racing, flat out</div></div></div>
+    <div class="game sk"><img src="icons/sneakking.png" alt=""><div><div class="name">Sneak King</div><div class="tag">Midnight stealth deliveries</div></div></div>
+  </div>
 
   <div class="notice" role="note">
     <strong>BRING YOUR OWN COPIES: ONE, TWO OR ALL THREE DISCS. NO GAME FILES INCLUDED.</strong><br>
@@ -105,7 +120,8 @@
   <p class="dim" id="os-note"></p>
 
   <h2>Check the download</h2>
-  <p>Compare the file's SHA-256 with the published list for this channel:</p>
+  <p>Compare the file's SHA-256 with the published list for this channel
+    (<a class="sumslink" id="sums-link" href="stable/SHA256SUMS">SHA256SUMS</a>):</p>
   <pre id="sums">Loading SHA256SUMS...</pre>
   <p class="dim">On Windows: <code>Get-FileHash .\BKTrilogyLauncher.exe -Algorithm SHA256</code> in PowerShell.
     On Linux: <code>sha256sum -c SHA256SUMS</code>.</p>
@@ -118,6 +134,15 @@
   <p class="dim">It needs no administrator rights. <em>Install</em> puts it in your user's
     <code>%LOCALAPPDATA%</code> with Start Menu and Desktop shortcuts; <em>Run Portable</em> keeps everything beside the exe.</p>
 
+  <h2>Linux and Steam Deck</h2>
+  <p>The AppImage's window needs <code>libxkbcommon-x11</code>, which most desktops have. If it does not start and says it
+    is missing, install it from your distribution's packages:</p>
+  <pre>Debian / Ubuntu:  sudo apt install libxkbcommon-x11-0
+Fedora:           sudo dnf install libxkbcommon-x11
+Arch / SteamOS:   sudo pacman -S libxkbcommon-x11</pre>
+  <p class="dim">Then <code>chmod +x BKTrilogyLauncher-x86_64.AppImage</code> and run it. On a Steam Deck, use Desktop Mode
+    for the first build; Add to Steam then puts each game in Game Mode.</p>
+
   <h2>What happens next</h2>
   <ol class="steps">
     <li><strong>Hardware check.</strong> GPU, VRAM, RAM and DirectX 12 ray-tracing support, and which features your card gets.</li>
@@ -127,8 +152,9 @@
       with a progress bar for each step. It needs about 6 GB plus 5 GB a game free and Python 3, CMake and Ninja; on Windows
       also Visual Studio's C++ build tools and LLVM, on Linux clang 18+ from your system's packages.</li>
   </ol>
-  <p class="dim">Then: per-player profiles, a mod manager with load order, optional DLSS / FSR / XeSS modules, Add to Steam,
-    and Save All Logs for bug reports.</p>
+  <p class="dim">Then: the Royal Gamerscore across the three games, per-player profiles shared by the trilogy, per-game
+    settings with an optional sync, a mod manager per game with load order, optional DLSS / FSR / XeSS modules,
+    Add to Steam (the launcher and/or each game) and Save All Logs for bug reports.</p>
 
   <footer>
     <span>An unofficial fan-made static recompilation. Big Bumpin', Pocketbike Racer and Sneak King and their marks belong to
@@ -152,6 +178,7 @@
     document.getElementById("dl-windows").href = CHANNELS[channel].exe;
     document.getElementById("dl-linux").href = CHANNELS[channel].appimage;
     document.getElementById("channel-note").textContent = CHANNELS[channel].note;
+    document.getElementById("sums-link").href = channel + "/SHA256SUMS";
     const sums = document.getElementById("sums");
     sums.textContent = "Loading SHA256SUMS...";
     fetch(channel + "/SHA256SUMS", { cache: "no-store" })

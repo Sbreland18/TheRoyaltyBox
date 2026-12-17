@@ -50,6 +50,7 @@ pub fn install(app: &AppWindow, layout: Layout, options: Options) -> Rc<Layout> 
         }
         match setup::install(&l, &exe, &shortcut_dirs) {
             Ok(done) => {
+                crate::logs::note(&l.root, &format!("installed: {}", done.join("; ")));
                 app.set_setup_status(done.join("; ").into());
                 if relaunch {
                     let installed = l.install_dir.join(setup::EXE_NAME);
@@ -70,6 +71,7 @@ pub fn install(app: &AppWindow, layout: Layout, options: Options) -> Rc<Layout> 
         let Some(app) = weak.upgrade() else { return };
         match setup::make_portable(&l) {
             Ok(()) => {
+                crate::logs::note(&l.exe_dir, "made portable");
                 // Portable from now on: the next start uses the folder beside the launcher.
                 // This session already keeps its data where it began; say so.
                 app.set_mode_text(format!("Portable: {} (from the next start)", l.exe_dir.display()).into());

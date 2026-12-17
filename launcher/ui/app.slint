@@ -70,6 +70,13 @@ export struct SettingRow {
     index: int,
 }
 
+export struct OldModRow {
+    name: string,
+    // the guessed game (0-2), or -1
+    guess: int,
+    reason: string,
+}
+
 export struct SteamChoice {
     label: string,
     on: bool,
@@ -384,6 +391,11 @@ export component AppWindow inherits Window {
     in-out property <int> mods-game: 2;
     callback mods-game-changed(int);
     in property <[SteamChoice]> steam-choices;
+    // Mods from an older install's shared folder, to move into the per-game ones.
+    in property <[OldModRow]> old-mods;
+    in-out property <bool> old-mods-later;
+    callback migrate-mod(int, int);
+    callback migrate-guessed();
     callback steam-toggle(int, bool);
 
     // Step 2
@@ -839,6 +851,51 @@ export component AppWindow inherits Window {
                             Button { text: "Add .zip"; clicked => { root.mod-add-zip(); } }
                         }
                         Text { text: "Drop folders or .zip files on the window: they go to the game above. Drag ≡ to set the load order; the first one wins."; font-family: Theme.mono; font-size: 11px; color: Theme.dim; wrap: word-wrap; }
+                        // An older install's shared mods: each goes to one game's folder.
+                        if root.old-mods.length > 0 && !root.old-mods-later: Rectangle {
+                            border-width: 1px;
+                            border-color: Theme.gold;
+                            border-radius: 6px;
+                            background: Theme.panel;
+                            min-height: 170px;
+                            vertical-stretch: 3;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.old-mods.length + " mods from an older install's shared folder. Each game now has its own: choose where each goes.";
+                                        font-size: 13px; font-weight: 700; color: Theme.text; vertical-alignment: center; wrap: word-wrap;
+                                    }
+                                    Button { text: "Move all guessed"; clicked => { root.migrate-guessed(); } }
+                                    Button { text: "Not now"; clicked => { root.old-mods-later = true; } }
+                                }
+                                ScrollView {
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        for m[i] in root.old-mods: HorizontalLayout {
+                                            height: 36px;
+                                            spacing: 6px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Text { text: m.name; font-size: 13px; color: Theme.text; overflow: elide; }
+                                                Text {
+                                                    text: m.guess >= 0 ? "looks like " + (m.guess == 0 ? "Big Bumpin'" : m.guess == 1 ? "Pocketbike Racer" : "Sneak King") + " (" + m.reason + ")" : "no clue in its files or name: choose";
+                                                    font-family: Theme.mono; font-size: 10px; color: m.guess >= 0 ? Theme.gold : Theme.dim; overflow: elide;
+                                                }
+                                            }
+                                            Rectangle { }
+                                            for g[j] in ["Big Bumpin'", "Pocketbike Racer", "Sneak King"]: Button {
+                                                text: g;
+                                                primary: m.guess == j;
+                                                clicked => { root.migrate-mod(i, j); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Rectangle {
                             border-width: 1px;
                             border-color: Theme.line;

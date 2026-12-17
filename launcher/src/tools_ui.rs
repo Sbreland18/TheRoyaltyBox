@@ -5,7 +5,7 @@
 use crate::modules::{self, MODULES};
 use crate::updates::{self, Channel};
 use crate::manifest::{TITLES, Title};
-use crate::{AppWindow, ModRow, ModuleRow, SettingRow, SteamChoice, diag, logs, mods, settings, setup, steam, step3};
+use crate::{AppWindow, ModRow, ModuleRow, OldModRow, SettingRow, SteamChoice, diag, logs, migrate, mods, settings, setup, steam, step3};
 use std::cell::RefCell;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,8 @@ pub struct Options {
     pub steam_vdf: Option<PathBuf>,
     pub layout: setup::Layout,
     pub shortcut_dirs: Vec<PathBuf>,
+    /// Test switch --logs-to: Save All Logs writes this file in place of one on the Desktop.
+    pub logs_target: Option<PathBuf>,
 }
 
 thread_local! {
@@ -200,6 +202,28 @@ pub fn refresh(app: &AppWindow, root: &Path) {
     app.set_mod_rows(ModelRc::new(VecModel::from(rows)));
     refresh_settings(app, root);
     refresh_steam(app, root);
+    let old: Vec<OldModRow> = migrate::scan(root)
+        .into_iter()
+        .map(|m| {
+            let (guess, reason) = match &m.guess {
+                Some((t, why)) => (TITLES.iter().position(|x| x.id == t.id).map_or(-1, |i| i as i32), why.clone()),
+                None => (-1, String::new()),
+            };
+            OldModRow { name: m.name.into(), guess, reason: reason.into() }
+        })
+        .collect();
+    app.set_old_mods(ModelRc::new(VecModel::from(old)));
+}
+
+fn migrate_one(root: &Path, name: &str, t: &'static Title) -> String {
+    match migrate::move_mod(root, name, t, &mods_scope(root, t)) {
+        Ok(new) => {
+            let text = format!("moved old mod \"{name}\" to {} as \"{new}\"", t.name);
+            logs::note(root, &text);
+            text
+        }
+        Err(e) => format!("{name}: {e}"),
+    }
 }
 
 fn add_mod(app: &AppWindow, root: &Path, path: &Path) {
@@ -258,7 +282,7 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
         app.set_update_text(format!("checking {}...", ch.name()).into());
         in_background(
             &app,
-            move || updates::check(&step3::source_tree(&root_t), ch),
+            move || updates::check(&root_t, &step3::source_tree(&root_t), ch),
             move |app, result| {
                 let managed = updates::is_managed(&root_ui, &step3::source_tree(&root_ui));
                 match result {
@@ -270,16 +294,18 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
                         let text = match &c.target {
                             None => format!("{}: no release yet (no v* tag); now at {}", ch.name(), c.current),
                             Some((t, h)) if c.up_to_date() => format!("{}: up to date at {t} ({h})", ch.name()),
+                            Some((t, h)) if !c.known => format!("{}: {t} is at {h}; now at {} (this checkout is updated with git: its changes are listed once fetched)", ch.name(), c.current),
                             Some((t, h)) => format!("{}: {} new commits to {t} ({h}); now at {}", ch.name(), c.changelog.len(), c.current),
                         };
                         app.set_update_text(text.into());
                         app.set_changelog(c.changelog.join("\n").into());
-                        let target = c.target.filter(|_| !c.changelog.is_empty()).map(|t| t.0);
-                        app.set_update_action_text(match (&target, managed) {
+                        // Update checks out the target's exact commit (the one the changelog ends at).
+                        let name = c.target.as_ref().filter(|_| !c.changelog.is_empty()).map(|t| t.0.clone());
+                        app.set_update_action_text(match (&name, managed) {
                             (Some(t), true) => format!("Update to {t}").into(),
                             _ => "".into(),
                         });
-                        UPDATE_TARGET.with(|u| *u.borrow_mut() = target);
+                        UPDATE_TARGET.with(|u| *u.borrow_mut() = name.map(|_| c.commit.clone()));
                     }
                 }
             },
@@ -308,7 +334,7 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
                 let _ = std::fs::write(&log, &sdks);
                 Ok(match &target {
                     None => "source ready; SDKs fetched. Reconstruct (step 3) builds from it.".into(),
-                    Some(t) => format!("source now at {t}; SDKs fetched. Rebuild (step 3) to play it."),
+                    Some(t) => format!("source now at {}; SDKs fetched. Rebuild (step 3) to play it.", &t[..t.len().min(10)]),
                 })
             },
             move |app, result| {
@@ -427,6 +453,34 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
             let rest: Vec<(String, bool)> = rows.into_iter().filter(|row| row.0 != name).collect();
             let _ = save_order(&r, t, &rest);
         }
+        refresh(&app, &r);
+    });
+
+    let (weak, r) = (app.as_weak(), root.clone());
+    app.on_migrate_mod(move |i, game| {
+        let Some(app) = weak.upgrade() else { return };
+        let (Some(m), Some(t)) = (migrate::scan(&r).into_iter().nth(i as usize), TITLES.get(game as usize)) else { return };
+        app.set_tools_status(migrate_one(&r, &m.name, t).into());
+        app.set_mods_game(game);
+        refresh(&app, &r);
+    });
+
+    let (weak, r) = (app.as_weak(), root.clone());
+    app.on_migrate_guessed(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let found = migrate::scan(&r);
+        let names: Vec<String> = found.iter().filter(|m| m.guess.is_some()).map(|m| m.name.clone()).collect();
+        let mut moved = 0;
+        for name in migrate::move_order(&r, &names) {
+            if let Some((t, _)) = found.iter().find(|m| m.name == name).and_then(|m| m.guess.as_ref()) {
+                let text = migrate_one(&r, &name, t);
+                moved += usize::from(text.starts_with("moved"));
+            }
+        }
+        let left = found.len() - moved;
+        app.set_tools_status(
+            if left == 0 { format!("moved {moved} old mods to their games") } else { format!("moved {moved} old mods; {left} left to choose") }.into(),
+        );
         refresh(&app, &r);
     });
 
@@ -564,15 +618,19 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
                 Err(e) => done.push(format!("{}: {e}", vdf.display())),
             }
         }
-        app.set_tools_status(format!("Added {} to Steam: {}", names.join(", "), done.join("; ")).into());
+        let text = format!("Added {} to Steam: {}", names.join(", "), done.join("; "));
+        logs::note(&r, &text);
+        app.set_tools_status(text.into());
     });
 
-    let (weak, r) = (app.as_weak(), root.clone());
+    let (weak, r, logs_target) = (app.as_weak(), root.clone(), options.logs_target.clone());
     app.on_save_logs(move || {
         let Some(app) = weak.upgrade() else { return };
-        let out = logs::default_target(&r);
-        let game = game_dir(&r);
-        app.set_tools_status(match logs::bundle(&out, &r, Some(&game), &diagnostic_text(&r)) {
+        let out = logs_target.clone().unwrap_or_else(|| logs::default_target(&r));
+        let p = step3::paths(&r);
+        let dirs: Vec<(&str, PathBuf)> = TITLES.iter().filter_map(|t| Some((t.id, p.game_exe(t).parent()?.to_path_buf()))).collect();
+        logs::note(&r, &format!("Save All Logs to {}", out.display()));
+        app.set_tools_status(match logs::bundle(&out, &r, &dirs, &diagnostic_text(&r)) {
             Ok(n) => format!("Saved {n} files to {}", out.display()).into(),
             Err(e) => format!("Save All Logs: {e}").into(),
         });

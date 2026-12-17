@@ -257,7 +257,9 @@ pub fn install(app: &AppWindow, root: PathBuf) {
         reset_steps(&app, false);
         app.set_building(true);
         app.set_can_launch(false);
-        app.set_build_status(format!("Now serving: {}...", copies.iter().map(|(t, _)| t.name).collect::<Vec<_>>().join(", ")).into());
+        let serving = format!("Now serving: {}...", copies.iter().map(|(t, _)| t.name).collect::<Vec<_>>().join(", "));
+        crate::logs::note(&r, &serving);
+        app.set_build_status(serving.into());
         refresh(&app, &r);
         c.store(false, Ordering::Relaxed);
         let paths = paths(&r);
@@ -273,10 +275,12 @@ pub fn install(app: &AppWindow, root: PathBuf) {
                 crate::tools_ui::apply_saved_modules(&root_copy);
                 crate::tools_ui::refresh(&app, &root_copy);
                 refresh(&app, &root_copy);
-                app.set_build_status(match result {
-                    Ok(log) => format!("Built. Log: {}", log.display()).into(),
-                    Err((step, why)) => format!("{} failed: {why}", pipeline::STEPS[step]).into(),
-                });
+                let text = match result {
+                    Ok(log) => format!("Built. Log: {}", log.display()),
+                    Err((step, why)) => format!("{} failed: {why}", pipeline::STEPS[step]),
+                };
+                crate::logs::note(&root_copy, &text);
+                app.set_build_status(text.into());
             });
         });
     });
@@ -297,6 +301,7 @@ pub fn install(app: &AppWindow, root: PathBuf) {
             Ok(text) => text,
             Err(e) => format!("Could not start {}: {e}", title.name),
         };
+        crate::logs::note(&r, &text);
         app.set_tray_status(text.clone().into());
         app.set_build_status(text.into());
     });
