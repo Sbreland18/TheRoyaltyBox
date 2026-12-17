@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BK Trilogy: launcher download (Big Bumpin', Pocketbike Racer, Sneak King)</title>
+<link rel="icon" href="favicon.png" type="image/png">
+<meta name="description" content="The launcher that builds native PC ports of Big Bumpin', Pocketbike Racer and Sneak King from your own Xbox 360 copies. No game files included.">
+<style>
+  :root {
+    /* Flame-Broiled & Royal Crown (CLAUDE.md §11.1): charcoal grill, toasted bun, sesame cream,
+       crown gold, flame red. */
+    --bg0: #1B1310; --bg1: #2A1E18; --bg2: #33251D; --slate: #3B2B22; --line: #4A372C;
+    --text: #F7EFE4; --dim: #B9A592; --cyan: #F2A900; --amber: #F2A900; --rust: #D62300;
+    --display: "Bahnschrift Condensed", "Arial Narrow", "Roboto Condensed", "Helvetica Neue", sans-serif;
+    --mono: "Cascadia Mono", Consolas, "DejaVu Sans Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg0); }
+  body {
+    margin: 0; color: var(--text); font: 16px/1.55 system-ui, "Segoe UI", sans-serif;
+    background: radial-gradient(ellipse at center, var(--bg2) 0%, var(--bg0) 75%);
+    min-height: 100vh;
+  }
+  /* Film grain and diner-sign scanlines; off with reduced motion or high contrast. */
+  body::before, body::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+  body::before {
+    opacity: .07;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    animation: grain .5s steps(4) infinite;
+  }
+  body::after { background: repeating-linear-gradient(transparent 0 2px, rgba(0,0,0,.18) 2px 3px); }
+  @keyframes grain { 0% { transform: translate(0,0) } 50% { transform: translate(-3%,2%) } 100% { transform: translate(2%,-2%) } }
+  @media (prefers-reduced-motion: reduce) { body::before { animation: none; } }
+  body.plain::before, body.plain::after { display: none; }
+  body.plain { --dim: #E0E0E0; --line: #FFFFFF; --text: #FFFFFF; background: #000; }
+
+  main { max-width: 900px; margin: 0 auto; padding: 48px 24px 64px; position: relative; z-index: 1; }
+  .kicker { font: 600 13px var(--mono); letter-spacing: 3px; color: var(--amber); text-transform: uppercase; }
+  h1 { font: 700 clamp(48px, 9vw, 88px)/1 var(--display); letter-spacing: 6px; margin: 8px 0 4px; text-transform: uppercase; }
+  h2 { font: 700 22px var(--display); letter-spacing: 3px; text-transform: uppercase; color: var(--text); margin: 40px 0 12px;
+       border-bottom: 1px solid var(--rust); padding-bottom: 6px; }
+  p, li { color: var(--text); }
+  .dim { color: var(--dim); }
+  a { color: var(--cyan); }
+  .notice { border: 1px solid var(--amber); background: rgba(200,138,50,.08); padding: 14px 18px; margin: 28px 0; }
+  .notice strong { color: var(--amber); font-family: var(--mono); letter-spacing: 1px; }
+
+  .channels { display: inline-flex; border: 1px solid var(--line); margin: 8px 0 18px; }
+  .channels button { background: transparent; color: var(--dim); border: 0; padding: 8px 18px; font: 600 14px var(--mono);
+                     letter-spacing: 2px; cursor: pointer; text-transform: uppercase; }
+  .channels button[aria-pressed="true"] { background: var(--slate); color: var(--cyan); }
+  .downloads { display: flex; flex-wrap: wrap; gap: 14px; }
+  .dl { display: block; min-width: 260px; padding: 16px 20px; border: 1px solid var(--line); background: var(--bg1);
+        color: var(--text); text-decoration: none; }
+  .dl .os { font: 700 20px var(--display); letter-spacing: 2px; text-transform: uppercase; }
+  .dl .file { font: 13px var(--mono); color: var(--dim); }
+  .dl.primary { border-color: var(--cyan); box-shadow: 0 0 0 1px var(--cyan) inset; }
+  .dl.primary .os { color: var(--cyan); }
+  .dl[aria-disabled="true"] { opacity: .55; pointer-events: none; }
+  .dl:focus-visible, .channels button:focus-visible, .toggle:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+  pre { font: 13px/1.5 var(--mono); background: var(--bg1); border: 1px solid var(--line); padding: 14px; overflow-x: auto;
+        color: var(--text); white-space: pre; }
+  code { font-family: var(--mono); font-size: .92em; color: var(--cyan); }
+  ol.steps { counter-reset: s; list-style: none; padding: 0; }
+  ol.steps li { counter-increment: s; padding: 10px 0 10px 56px; position: relative; border-bottom: 1px solid var(--line); }
+  ol.steps li::before { content: "0" counter(s); position: absolute; left: 0; top: 6px; font: 700 28px var(--display); color: var(--dim); }
+  footer { margin-top: 48px; font-size: 13px; color: var(--dim); display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+  .badge { display: inline-block; border: 1px solid var(--line); padding: 4px 10px; font: 12px var(--mono); color: var(--dim); text-decoration: none; }
+  /* The three games, each in its own colour (the launcher's accents). */
+  .games { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 24px 0 8px; }
+  .game { border: 1px solid var(--line); background: var(--bg1); padding: 14px; display: flex; gap: 14px; align-items: center; }
+  .game img { width: 64px; height: 64px; border-radius: 12px; }
+  .game .name { font: 700 20px var(--display); letter-spacing: 1px; text-transform: uppercase; }
+  .game .tag { font: 12px var(--mono); color: var(--dim); }
+  .game.bb { border-top: 4px solid #E0245E; } .game.pbr { border-top: 4px solid #FF7A00; } .game.sk { border-top: 4px solid #1E2F6E; }
+  body.plain .game { border-top: 1px solid #fff; }
+  .sumslink { font: 13px var(--mono); }
+  .toggle { background: transparent; border: 1px solid var(--line); color: var(--dim); font: 12px var(--mono); padding: 4px 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <div class="kicker">The Royalty Box // A fan-made PC collection</div>
+  <h1>BK Trilogy</h1>
+  <p class="dim">Big Bumpin', Pocketbike Racer and Sneak King as native x86-64 PC ports, built on your PC from your
+    own Xbox 360 copies, with ray and path tracing, HDR10, modern upscalers and an unlocked frame rate.</p>
+
+  <div class="games" aria-label="The three games">
+    <div class="game bb"><img src="icons/bigbumpin.png" alt=""><div><div class="name">Big Bumpin'</div><div class="tag">Bumper-car brawls in the arena</div></div></div>
+    <div class="game pbr"><img src="icons/pocketbikeracer.png" alt=""><div><div class="name">Pocketbike Racer</div><div class="tag">Mini-moto racing, flat out</div></div></div>
+    <div class="game sk"><img src="icons/sneakking.png" alt=""><div><div class="name">Sneak King</div><div class="tag">Midnight stealth deliveries</div></div></div>
+  </div>
+
+  <div class="notice" role="note">
+    <strong>BRING YOUR OWN COPIES: ONE, TWO OR ALL THREE DISCS. NO GAME FILES INCLUDED.</strong><br>
+    This download is only the launcher. It builds each game you own from your own legally obtained Xbox 360 copy
+    (a disc image <code>.iso</code>, the hybrid discs too; a Games on Demand package; or an extracted folder),
+    checking every file by SHA-256 first. A game you have not added simply waits on the Combo Tray.
+    Nothing from the games is downloaded or distributed.
+  </div>
+
+  <h2>Download the launcher</h2>
+  <p>Version <span id="version">0.1.0</span>, the first release.</p>
+  <div class="channels" role="group" aria-label="Release channel">
+    <button type="button" data-channel="stable" aria-pressed="true">Stable</button>
+    <button type="button" data-channel="nightly" aria-pressed="false">Nightly</button>
+  </div>
+  <p class="dim" id="channel-note">Stable: tested releases.</p>
+  <div class="downloads">
+    <a class="dl" id="dl-windows" href="#">
+      <div class="os">Windows 10 / 11</div>
+      <div class="file">BKTrilogyLauncher.exe · x64</div>
+    </a>
+    <a class="dl" id="dl-linux" href="#">
+      <div class="os">Linux / Steam Deck</div>
+      <div class="file">BKTrilogyLauncher-x86_64.AppImage · Vulkan · needs libxkbcommon-x11</div>
+    </a>
+  </div>
+  <p class="dim" id="os-note"></p>
+
+  <h2>Check the download</h2>
+  <p>Compare the file's SHA-256 with the published list for this channel
+    (<a class="sumslink" id="sums-link" href="stable/SHA256SUMS">SHA256SUMS</a>):</p>
+  <pre id="sums">Loading SHA256SUMS...</pre>
+  <p class="dim">On Windows: <code>Get-FileHash .\BKTrilogyLauncher.exe -Algorithm SHA256</code> in PowerShell.
+    On Linux: <code>sha256sum -c SHA256SUMS</code>.</p>
+
+  <h2>Antivirus and unsigned files</h2>
+  <p>The launcher is not code-signed, so Windows SmartScreen may say it "protected your PC" the first time.
+    After checking the SHA-256 above, choose <em>More info</em> then <em>Run anyway</em>. Some antivirus programs flag
+    new unsigned programs that start compilers; the launcher only runs the build tools it names on its first page.
+    If yours quarantines it, restore it once you have checked the hash, or build the launcher from source.</p>
+  <p class="dim">It needs no administrator rights. <em>Install</em> puts it in your user's
+    <code>%LOCALAPPDATA%</code> with Start Menu and Desktop shortcuts; <em>Run Portable</em> keeps everything beside the exe.</p>
+
+  <h2>Linux and Steam Deck</h2>
+  <p>The AppImage's window needs <code>libxkbcommon-x11</code>, which most desktops have. If it does not start and says it
+    is missing, install it from your distribution's packages:</p>
+  <pre>Debian / Ubuntu:  sudo apt install libxkbcommon-x11-0
+Fedora:           sudo dnf install libxkbcommon-x11
+Arch / SteamOS:   sudo pacman -S libxkbcommon-x11</pre>
+  <p class="dim">Then <code>chmod +x BKTrilogyLauncher-x86_64.AppImage</code> and run it. On a Steam Deck, use Desktop Mode
+    for the first build; Add to Steam then puts each game in Game Mode.</p>
+
+  <h2>What happens next</h2>
+  <ol class="steps">
+    <li><strong>Hardware check.</strong> GPU, VRAM, RAM and DirectX 12 ray-tracing support, and which features your card gets.</li>
+    <li><strong>Add discs.</strong> Point it at your copies. Each one is named by its game and every file is checked by
+      SHA-256 against that game's known-good list.</li>
+    <li><strong>Now serving.</strong> Build one game or all you own: it recompiles them for your PC and prepares their shaders,
+      with a progress bar for each step. It needs about 6 GB plus 5 GB a game free and Python 3, CMake and Ninja; on Windows
+      also Visual Studio's C++ build tools and LLVM, on Linux clang 18+ from your system's packages.</li>
+  </ol>
+  <p class="dim">Then: the Royal Gamerscore across the three games, per-player profiles shared by the trilogy, per-game
+    settings with an optional sync, a mod manager per game with load order, optional DLSS / FSR / XeSS modules,
+    Add to Steam (the launcher and/or each game) and Save All Logs for bug reports.</p>
+
+  <footer>
+    <span>An unofficial fan-made static recompilation. Big Bumpin', Pocketbike Racer and Sneak King and their marks belong to
+      their owners; this project is not affiliated with or endorsed by them.</span>
+    <span>
+      <a class="badge" href="https://slint.dev" rel="noopener">Made with Slint</a>
+      <button class="toggle" type="button" id="plain" aria-pressed="false">Reduced motion / high contrast</button>
+    </span>
+  </footer>
+</main>
+<script>
+  // Release files: GitHub Releases of the project ("latest" is the newest stable release; nightly is a rolling tag).
+  const RELEASES = "https://github.com/Sbreland18/TheRoyaltyBox/releases";
+  const CHANNELS = {
+    stable: { exe: RELEASES + "/latest/download/BKTrilogyLauncher.exe", appimage: RELEASES + "/latest/download/BKTrilogyLauncher-x86_64.AppImage", note: "Stable: tested releases." },
+    nightly: { exe: RELEASES + "/download/nightly/BKTrilogyLauncher.exe", appimage: RELEASES + "/download/nightly/BKTrilogyLauncher-x86_64.AppImage", note: "Nightly: built from the newest source; may break." }
+  };
+
+  function pick(channel) {
+    document.querySelectorAll(".channels button").forEach(b => b.setAttribute("aria-pressed", b.dataset.channel === channel));
+    document.getElementById("dl-windows").href = CHANNELS[channel].exe;
+    document.getElementById("dl-linux").href = CHANNELS[channel].appimage;
+    document.getElementById("channel-note").textContent = CHANNELS[channel].note;
+    document.getElementById("sums-link").href = channel + "/SHA256SUMS";
+    const sums = document.getElementById("sums");
+    sums.textContent = "Loading SHA256SUMS...";
+    fetch(channel + "/SHA256SUMS", { cache: "no-store" })
+      .then(r => r.ok ? r.text() : Promise.reject(r.status))
+      .then(t => { sums.textContent = t.trim(); })
+      .catch(() => { sums.textContent = "No " + channel + " release has been published here yet."; });
+  }
+  document.querySelectorAll(".channels button").forEach(b => b.addEventListener("click", () => pick(b.dataset.channel)));
+
+  // OS-aware: put the visitor's platform first.
+  const ua = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent;
+  const note = document.getElementById("os-note");
+  if (/linux/i.test(ua) && !/android/i.test(ua)) {
+    document.getElementById("dl-linux").classList.add("primary");
+    note.textContent = "Linux detected: the AppImage builds the port natively with the Vulkan backend. Use it rather than the Windows launcher under Wine/Proton.";
+  } else if (/mac/i.test(ua)) {
+    note.textContent = "macOS is not supported yet.";
+  } else {
+    document.getElementById("dl-windows").classList.add("primary");
+  }
+
+  const plain = document.getElementById("plain");
+  function setPlain(on) { document.body.classList.toggle("plain", on); plain.setAttribute("aria-pressed", on); try { localStorage.setItem("plain", on ? "1" : ""); } catch (e) {} }
+  plain.addEventListener("click", () => setPlain(!document.body.classList.contains("plain")));
+  try { if (localStorage.getItem("plain")) setPlain(true); } catch (e) {}
+  if (window.matchMedia("(prefers-contrast: more)").matches) setPlain(true);
+
+  pick("stable");
+</script>
+</body>
+</html>
