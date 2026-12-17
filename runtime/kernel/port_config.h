@@ -107,6 +107,10 @@ namespace Port
         // cache"): still geometry the camera saw is kept, so walls and objects off screen still
         // block light. Used only when one of them is on.
         bool rt_static_cache = true;
+        // Off-screen foliage (RtScene::SetKeptCasters): still alpha-tested draws near the eye
+        // (leaves, fences) are kept with their texture's alpha, so they still shadow once off
+        // screen. Needs rt_static_cache. Off by default.
+        bool rt_offscreen_foliage = false;
         // ReSTIR GI (docs/phase5-rt.md "ReSTIR GI"): the global illumination's bounce light
         // from one sample a pixel each frame, reused over time and from neighbouring pixels,
         // in place of twelve fixed rays a pixel (less noise, no fixed pattern). Used only with

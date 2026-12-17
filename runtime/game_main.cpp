@@ -538,6 +538,10 @@ int main(int argc, char** argv)
         {
             rt_scene.SetDebugView(rt_view);
             rt_scene.SetStaticCache(Port::Config::Get().rt_static_cache);
+            rt_scene.SetKeptCasters(Port::Config::Get().rt_offscreen_foliage);
+            if (Port::Config::Get().rt_offscreen_foliage)
+                LOG_RT(INFO, "Off-screen foliage on (graphics.ini RtOffscreenFoliage)%s",
+                       Port::Config::Get().rt_static_cache ? "" : ": not used, as the static geometry cache is off");
             rt_scene.SetRestir(rt_restir);
             rt_scene.SetPathTracing(rt_path_tracing ? Port::Config::Get().rt_bounces : 0);
             if (rt_path_tracing)
@@ -595,7 +599,8 @@ int main(int argc, char** argv)
     auto rt_state = [] {
         std::string now;
         for (const char* key : {"RtShadows", "RtSoftShadows", "RtLightRadius", "RtAo", "RtReflections", "RtGi", "RtRestir",
-                                "RtPathTracing", "RtBounces", "RtNrd", "RtNrc", "RtStaticCache", "RtRayRegeneration", "Upscaler"})
+                                "RtPathTracing", "RtBounces", "RtNrd", "RtNrc", "RtStaticCache", "RtOffscreenFoliage", "RtRayRegeneration",
+                                "Upscaler"})
             now += Port::GetConfigValue(key) + ";";
         return now;
     };

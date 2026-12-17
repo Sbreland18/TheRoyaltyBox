@@ -1,7 +1,10 @@
-//! The Condemned 2 launcher, local builder and installer (CLAUDE.md §5.6; docs/phase7-launcher.md).
+//! BKTrilogyLauncher: the unified launcher, local builder and installer for Big Bumpin',
+//! Pocketbike Racer and Sneak King (CLAUDE.md §11; docs/phase7-launcher-review.md).
 //!
 //! Command line (for tests and screenshots):
-//!   --step N          open on intake step N (1-3)
+//!   --step N          open on page N (1 the Combo Tray, 2 hardware, 3 Add Discs, 4 Now Serving,
+//!                     5 Have It Your Way, 6 Mods & Tools)
+//!   --achievements N  open game N's achievement list (0 Big Bumpin', 1 Pocketbike Racer, 2 Sneak King)
 //!   --about           open with the About screen showing
 //!   --high-contrast   start in High Contrast
 //!   --verify-path P   pick the copy at P in step 2 and check it at start
@@ -11,24 +14,32 @@
 //!   --shortcut-dir DIR    make shortcuts in DIR in place of the Start Menu and Desktop (repeatable)
 //!   --no-relaunch     after Install, stay in this copy instead of starting the installed one
 //!   --choose install|portable|later   press that choice at start (tests)
-//!   --start-build MS  press Reconstruct MS milliseconds after start (tests)
+//!   --start-build MS  press Build All Owned MS milliseconds after start (tests)
 //!   --steam-vdf FILE  Add to Steam writes FILE in place of Steam's own lists (tests)
-//!   --launch          start the game with the active profile and exit (the Steam shortcut)
+//!   --save-logs MS [--logs-to FILE]  press Save All Logs MS milliseconds after start, writing
+//!                     FILE in place of a zip on the Desktop (tests)
+//!   --add-to-steam MS  press Add to Steam MS milliseconds after start (with --steam-vdf; tests)
+//!   --launch [--game ID]  start a title (bigbumpin, pocketbikeracer, sneakking; else the first
+//!                     one built) with the active profile and exit (the Steam shortcut)
 //!   --uninstall MS [--remove-profiles]  press Uninstall twice MS milliseconds after start (tests)
 //!   --check-updates MS  press Check (updates) MS milliseconds after start (tests)
-//!   --build-headless COPY   build from COPY with no window into the data folder, then exit
-//!                     (0 built, 1 a step failed: logs\headless-failure.txt, 2 not a copy)
+//!   --build-headless COPY   build from COPY with no window into the data folder, then exit;
+//!                     repeat it for 2 or 3 titles (0 built, 1 a step failed:
+//!                     logs\headless-failure.txt, 2 not a copy of one of the three)
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod achievements;
 mod diag;
 mod evidence;
 mod manifest;
+mod settings;
 mod setup;
 mod setup_ui;
 mod pipeline;
 mod step3;
 mod logs;
+mod migrate;
 mod mods;
 mod modules;
 mod steam;
@@ -111,24 +122,27 @@ fn main() -> Result<(), slint::PlatformError> {
         let local_app_data = local_app_data(arg_value("--local-appdata"));
         let exe_dir = setup::launcher_dir();
         let layout = setup::detect(&exe_dir, &local_app_data);
-        if step3::launch(&layout.root).is_ok() {
-            return Ok(());
+        if let Some(title) = step3::launch_choice(&layout.root, arg_value("--game").as_deref()) {
+            if step3::launch(&layout.root, title).is_ok() {
+                return Ok(());
+            }
         }
         // Nothing built yet: open the launcher instead.
     }
-    if let Some(copy) = arg_value("--build-headless") {
+    let headless: Vec<std::path::PathBuf> = args.windows(2).filter(|w| w[0] == "--build-headless").map(|w| w[1].clone().into()).collect();
+    if !headless.is_empty() {
         let local_app_data = local_app_data(arg_value("--local-appdata"));
         let exe_dir = setup::launcher_dir();
         let layout = setup::detect(&exe_dir, &local_app_data);
         let _ = setup::prepare(&layout);
-        std::process::exit(step3::headless(&layout.root, std::path::Path::new(&copy)));
+        std::process::exit(step3::headless(&layout.root, &headless));
     }
     let app = AppWindow::new()?;
     app.set_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
     app.set_grain(grain_tile());
     apply_diagnostic(&app);
     if let Some(step) = arg_value("--step").and_then(|s| s.parse::<i32>().ok()) {
-        app.set_step((step - 1).clamp(0, 3));
+        app.set_step((step - 1).clamp(0, 5));
     }
     app.set_about_open(args.iter().any(|a| a == "--about"));
     app.global::<Theme>().set_high_contrast(args.iter().any(|a| a == "--high-contrast"));
@@ -151,6 +165,7 @@ fn main() -> Result<(), slint::PlatformError> {
         Some("later") => app.invoke_setup_later(),
         _ => {}
     }
+    logs::note(&layout.root, &format!("BK Trilogy launcher {} started: {}", env!("CARGO_PKG_VERSION"), app.get_mode_text()));
     step3::install(&app, layout.root.clone());
     tools_ui::install(
         &app,
@@ -159,8 +174,25 @@ fn main() -> Result<(), slint::PlatformError> {
             steam_vdf: arg_value("--steam-vdf").map(Into::into),
             layout: (*layout).clone(),
             shortcut_dirs,
+            logs_target: arg_value("--logs-to").map(Into::into),
         },
     );
+    // The look: launcher.ini ReducedMotion / HighContrast / LightTray (--high-contrast forces it on).
+    let theme = app.global::<Theme>();
+    let ini_on = |key: &str| setup::read_setting(&layout.root, key).is_some_and(|v| v.eq_ignore_ascii_case("on"));
+    theme.set_reduced_motion(ini_on("ReducedMotion"));
+    theme.set_light(ini_on("LightTray"));
+    if ini_on("HighContrast") {
+        theme.set_high_contrast(true);
+    }
+    let root = layout.root.clone();
+    app.on_look_changed(move |key, on| {
+        let _ = setup::write_setting(&root, &key, if on { "on" } else { "off" });
+    });
+    // --achievements N: open game N's achievement list (window snapshots).
+    if let Some(n) = arg_value("--achievements").and_then(|s| s.parse::<i32>().ok()) {
+        app.invoke_show_achievements(n);
+    }
     // UI sounds: on unless launcher.ini says UiSounds = off.
     let sounds_on = setup::read_setting(&layout.root, "UiSounds").is_none_or(|v| !v.eq_ignore_ascii_case("off"));
     sounds::set_enabled(sounds_on);
@@ -199,7 +231,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    // Controllers (XInput): D-pad left/right pick a step, Y the About screen, B back, X re-check.
+    // Controllers (XInput): D-pad left/right pick a page, Y the About screen, B back, X re-check.
     let pad_timer = Timer::default();
     let weak = app.as_weak();
     let last = Rc::new(Cell::new(0u16));
@@ -239,7 +271,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = app.as_weak();
         build_timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
             if let Some(app) = weak.upgrade() {
-                app.invoke_start_build();
+                app.invoke_start_build(-1);
             }
         });
     }
@@ -262,6 +294,26 @@ fn main() -> Result<(), slint::PlatformError> {
         check_timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
             if let Some(app) = weak.upgrade() {
                 app.invoke_check_updates();
+            }
+        });
+    }
+    let logs_timer = Timer::default();
+    if let Some(ms) = arg_value("--save-logs").and_then(|v| v.parse::<u64>().ok()) {
+        let weak = app.as_weak();
+        logs_timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
+            if let Some(app) = weak.upgrade() {
+                app.invoke_save_logs();
+                eprintln!("save logs: {}", app.get_tools_status());
+            }
+        });
+    }
+    let steam_timer = Timer::default();
+    if let Some(ms) = arg_value("--add-to-steam").and_then(|v| v.parse::<u64>().ok()) {
+        let weak = app.as_weak();
+        steam_timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
+            if let Some(app) = weak.upgrade() {
+                app.invoke_add_to_steam();
+                eprintln!("add to steam: {}", app.get_tools_status());
             }
         });
     }

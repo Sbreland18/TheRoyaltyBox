@@ -33,8 +33,8 @@ cp "$launcher/../tools/icon/bktrilogy-256.png" "$app/bktrilogy-launcher.png"
 cat > "$app/bktrilogy-launcher.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=Condemned 2 Launcher
-Comment=Condemned 2: launcher, builder and mod manager
+Name=BK Trilogy Launcher
+Comment=BK Trilogy: Big Bumpin', Pocketbike Racer and Sneak King launcher and builder
 Exec=BKTrilogyLauncher
 Icon=bktrilogy-launcher
 Terminal=false

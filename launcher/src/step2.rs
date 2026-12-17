@@ -1,7 +1,10 @@
-//! Step 2's wiring: the search, Browse, verification on a worker thread with progress, and the
-//! free-space check. The reading and checking are in evidence.rs.
+//! Add Discs' wiring: the search, Browse, verification on a worker thread with progress, and
+//! the free-space check. Each copy found is named by the title it holds; any 1, 2 or all 3
+//! titles may be added, each on its own (launcher.ini `Evidence.<title>`). The reading and
+//! checking are in evidence.rs.
 
 use crate::evidence::{self, Candidate, FileState, Kind};
+use crate::manifest::{TITLES, Title};
 use crate::{AppWindow, DiagRow, EvidenceItem, diag};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use std::cell::RefCell;
@@ -10,11 +13,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-
-/// Room a build needs. Measured (Phase 7, 2026-12-14): 8.7 GB for builds/current (the game
-/// files 7.3 GB, unpacked xex, generated code, XenonRecomp and the port's build), plus room
-/// for the shader and pipeline caches, saves and logs.
-pub const BUILD_SPACE: u64 = 12 << 30;
 
 thread_local! {
     /// Step 2's state, on the UI thread; worker threads reach it through invoke_from_event_loop.
@@ -28,10 +26,13 @@ fn ui_state() -> Option<Rc<RefCell<State>>> {
 pub struct State {
     candidates: Vec<Candidate>,
     cancel: Arc<AtomicBool>,
-    /// The copy that passed, for step 3.
-    pub verified: Option<Candidate>,
-    /// Where the launcher keeps its builds (M3 makes this the install or portable folder).
+    /// Where the launcher keeps its builds (the install or portable folder).
     pub data_dir: PathBuf,
+}
+
+/// launcher.ini's key for a title's verified copy.
+pub fn evidence_key(title: &Title) -> String {
+    format!("Evidence.{}", title.id)
 }
 
 fn size_text(bytes: u64) -> String {
@@ -52,17 +53,26 @@ pub fn search_roots() -> Vec<PathBuf> {
 fn show_candidates(app: &AppWindow, list: &[Candidate]) {
     let items: Vec<EvidenceItem> = list
         .iter()
-        .map(|c| EvidenceItem { kind: c.kind.name().into(), path: c.path.display().to_string().into(), size: size_text(c.size).into() })
+        .map(|c| EvidenceItem {
+            title: c.title.map_or("Not one of the three", |t| t.name).into(),
+            kind: c.kind.name().into(),
+            path: c.path.display().to_string().into(),
+            size: size_text(c.size).into(),
+            known: c.title.is_some(),
+        })
         .collect();
     app.set_evidence(ModelRc::new(VecModel::from(items)));
 }
 
 fn show_disk(app: &AppWindow, state: &State) {
+    // The room scales with the titles found (at least one).
+    let titles = TITLES.iter().filter(|t| state.candidates.iter().any(|c| c.title.is_some_and(|x| x.id == t.id))).count().max(1);
+    let need = crate::pipeline::build_space(titles);
     let (text, level) = match diag::free_space(&state.data_dir) {
-        Some(free) if free >= BUILD_SPACE => {
-            (format!("Disk: {} free on the build drive ({} needed): enough", size_text(free), size_text(BUILD_SPACE)), 0)
+        Some(free) if free >= need => {
+            (format!("Disk: {} free on the build drive ({} needed for {titles} title(s)): enough", size_text(free), size_text(need)), 0)
         }
-        Some(free) => (format!("Disk: only {} free on the build drive; a build needs about {}", size_text(free), size_text(BUILD_SPACE)), 2),
+        Some(free) => (format!("Disk: only {} free on the build drive; {titles} title(s) need about {}", size_text(free), size_text(need)), 2),
         None => ("Disk: free space could not be read".into(), 1),
     };
     app.set_disk_text(text.into());
@@ -86,6 +96,7 @@ fn start_scan(app: &AppWindow, state: &Rc<RefCell<State>>) {
                 }
             }
             show_candidates(&app, &state.candidates);
+            show_disk(&app, &state);
             app.set_scanning(false);
         });
     });
@@ -132,17 +143,21 @@ fn file_rows(verdict: &evidence::Verdict) -> Vec<DiagRow> {
 
 fn start_verify(app: &AppWindow, state: &Rc<RefCell<State>>, index: usize) {
     let Some(candidate) = state.borrow().candidates.get(index).cloned() else { return };
+    let Some(title) = candidate.title else {
+        app.set_verify_level(2);
+        app.set_verify_rows(ModelRc::default());
+        app.set_verify_status(
+            format!("{}: its default.xex is none of Big Bumpin', Pocketbike Racer or Sneak King (retail, title 4D538801-3)", candidate.path.display()).into(),
+        );
+        return;
+    };
     let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut s = state.borrow_mut();
-        s.cancel = cancel.clone();
-        s.verified = None;
-    }
+    state.borrow_mut().cancel = cancel.clone();
     app.set_verifying(true);
     app.set_verify_level(-1);
     app.set_verify_progress(0.0);
     app.set_verify_rows(ModelRc::default());
-    app.set_verify_status(format!("opening the {}...", candidate.kind.name()).into());
+    app.set_verify_status(format!("{}: opening the {}...", title.name, candidate.kind.name()).into());
 
     let weak: Weak<AppWindow> = app.as_weak();
     std::thread::spawn(move || {
@@ -164,27 +179,26 @@ fn start_verify(app: &AppWindow, state: &Rc<RefCell<State>>, index: usize) {
             }
             !cancel.load(Ordering::Relaxed)
         };
-        let verdict = evidence::verify(&candidate, &mut progress);
+        let verdict = evidence::verify(&candidate, title, &mut progress);
         let seconds = start.elapsed().as_secs_f64();
         let _ = slint::invoke_from_event_loop(move || {
             let (Some(app), Some(state)) = (weak.upgrade(), ui_state()) else { return };
             app.set_verifying(false);
             app.set_verify_rows(ModelRc::new(VecModel::from(file_rows(&verdict))));
             let (status, level) = if verdict.ok() {
-                state.borrow_mut().verified = Some(candidate.clone());
-                // Remembered for step 3 (and the next start).
+                // Remembered for the build (and the next start), for this title only.
                 let root = state.borrow().data_dir.clone();
-                let _ = crate::setup::write_setting(&root, "Evidence", &candidate.path.display().to_string());
+                let _ = crate::setup::write_setting(&root, &evidence_key(title), &candidate.path.display().to_string());
                 crate::step3::refresh(&app, &root);
                 let via = if candidate.kind == Kind::Folder { "" } else { ", read in place" };
-                (format!("Condemned 2 (534507EF): all {} files match, {:.1} s{via}. Ready for step 3.", crate::manifest::FILES.len(), seconds), 0)
+                (format!("{} ({}): all {} files match, {:.1} s{via}. Ready to build.", title.name, title.title_id, title.files.len(), seconds), 0)
             } else if verdict.cancelled {
                 ("cancelled".to_string(), 1)
             } else if let Some(error) = &verdict.error {
                 (error.clone(), 2)
             } else {
                 let bad = verdict.files.iter().filter(|f| f.state != FileState::Match).count();
-                (format!("{bad} of {} files do not match: the copy is damaged or incomplete", crate::manifest::FILES.len()), 2)
+                (format!("{}: {bad} of {} files do not match: the copy is damaged or incomplete", title.name, title.files.len()), 2)
             };
             app.set_verify_progress(if level == 0 { 1.0 } else { app.get_verify_progress() });
             app.set_verify_status(status.into());
@@ -194,10 +208,10 @@ fn start_verify(app: &AppWindow, state: &Rc<RefCell<State>>, index: usize) {
 }
 
 pub fn install(app: &AppWindow, data_dir: PathBuf) -> Rc<RefCell<State>> {
-    let state = Rc::new(RefCell::new(State { candidates: Vec::new(), cancel: Arc::default(), verified: None, data_dir }));
+    let state = Rc::new(RefCell::new(State { candidates: Vec::new(), cancel: Arc::default(), data_dir }));
     STATE.with(|s| *s.borrow_mut() = Some(state.clone()));
     show_disk(app, &state.borrow());
-    app.set_verify_status("pick a copy to check it".into());
+    app.set_verify_status("pick a copy to check it: any 1, 2 or all 3 of the games".into());
 
     let (weak, s) = (app.as_weak(), state.clone());
     app.on_scan(move || {
@@ -209,7 +223,7 @@ pub fn install(app: &AppWindow, data_dir: PathBuf) -> Rc<RefCell<State>> {
     let (weak, s) = (app.as_weak(), state.clone());
     app.on_browse_folder(move || {
         if let Some(app) = weak.upgrade() {
-            let picked = rfd::FileDialog::new().set_title("Your copy of Condemned 2: its folder").pick_folder();
+            let picked = rfd::FileDialog::new().set_title("Your copy of Big Bumpin', Pocketbike Racer or Sneak King: its folder").pick_folder();
             add_picked(&app, &s, picked);
         }
     });
@@ -217,7 +231,7 @@ pub fn install(app: &AppWindow, data_dir: PathBuf) -> Rc<RefCell<State>> {
     app.on_browse_file(move || {
         if let Some(app) = weak.upgrade() {
             let picked = rfd::FileDialog::new()
-                .set_title("Your copy of Condemned 2: a disc image or a GOD package's header file")
+                .set_title("Your copy of Big Bumpin', Pocketbike Racer or Sneak King: a disc image or a GOD package's header file")
                 .add_filter("Disc image", &["iso"])
                 .add_filter("Any file (GOD header)", &["*"])
                 .pick_file();

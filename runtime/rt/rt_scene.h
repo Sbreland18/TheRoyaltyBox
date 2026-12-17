@@ -48,6 +48,9 @@ public:
     void SetDebugView(DebugView view) { m_view = view; }
     // The static geometry cache (below; graphics.ini RtStaticCache). On by default.
     void SetStaticCache(bool on) { m_static_cache = on; }
+    // Off-screen alpha-tested casters (below; graphics.ini RtOffscreenFoliage). Off by default;
+    // needs the static cache, whose bounds it uses.
+    void SetKeptCasters(bool on) { m_keep_casters = on; }
     // ReSTIR GI for TraceIndirect (below; graphics.ini RtRestir).
     void SetRestir(bool on) { m_restir = on; }
     // NRD ReBLUR on ReSTIR GI's light (below; graphics.ini RtNrd).
@@ -299,6 +302,37 @@ private:
     };
     void UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::RayInstance>& instances);
     void RequestBounds(const CapturedScene& scene, const std::vector<const CapturedDraw*>& draws);
+    // Kept alpha-tested casters (foliage: Sneak King's canopy): a still alpha-tested draw near
+    // the eye is kept with its vertices, its own BLAS and its texture's alpha (an R8 copy made
+    // while the texture is in use), so it still blocks rays where its leaves are once it leaves
+    // the screen. Each frame its vertices are copied after the frame's own in the capture
+    // buffer, and the hit table gets a draw for it (its alpha copy), so the alpha-tested ray
+    // queries test it as they test the frame's draws. Bounded by count, bytes and distance.
+    static constexpr uint32_t kKeptCasters = 64, kKeptPerFrame = 4, kKeptAlphaSize = 256;
+    static constexpr uint64_t kKeptBytes = 24ull << 20;
+    static constexpr double kKeptRange = 6000.0; // world units from the eye to its bounds
+    struct KeptCaster
+    {
+        std::unique_ptr<Rhi::Buffer> vertices;
+        std::unique_ptr<Rhi::AccelerationStructure> blas;
+        std::unique_ptr<Rhi::Texture> alpha;
+        uint32_t alpha_index = 0, sampler = 0, vertex_count = 0, bytes = 0;
+        double eye[3] = {};
+        Bounds bounds;
+        uint64_t last_seen = 0;
+    };
+    struct KeptHit
+    {
+        uint32_t first_triangle = 0, texture = 0, sampler = 0;
+    };
+    void UpdateKeptCasters(const CapturedScene& scene, std::vector<Rhi::RayInstance>& instances);
+    bool KeepCaster(const CapturedScene& scene, const CapturedDraw& d, const Bounds& bounds);
+    std::unordered_map<uint64_t, KeptCaster> m_kept;
+    std::vector<KeptHit> m_kept_hits; // this frame's, for BuildHitTable
+    uint64_t m_kept_bytes = 0, m_kept_made = 0, m_kept_dropped = 0;
+    std::unique_ptr<Rhi::ComputePipeline> m_alpha_copy;
+    bool m_alpha_copy_failed = false;
+    bool m_keep_casters = false;
     void MakeChunk(const CapturedScene& scene, const std::vector<const CapturedDraw*>& draws);
     void FreeChunk(uint32_t index);
     void ClearStaticCache();

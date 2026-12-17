@@ -889,6 +889,26 @@ find_package(Python3 COMPONENTS Interpreter)
 # (docs/phase0.md) are added once all three are recorded (docs/open-items.md).
 if(Python3_Interpreter_FOUND)
     add_test(NAME xex_unpack_self_test COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/xex_unpack.py" --self-test)
+    # Its --xextool output against XexTool's own (XexTool v7.0 -e u -c u, SHA-256 of each file,
+    # docs/phase6-groundwork.md), for every executable on the three discs; 77 = skipped where
+    # source/<game>/game is not on this machine (game data is never committed).
+    foreach(bk_xex IN ITEMS
+            "bigbumpin/default:131DCF382870BD41E7EEB77A8AEB4C73AD8481965F530EEDF510637A35185304"
+            "bigbumpin/CharacterTool:D39E6695E0E8A440BAD588796DA496237EBE57724B0C0F5431F7D762726263B8"
+            "pocketbikeracer/default:F2FED398CA1CA586347872FF7D09CE775692271A4A33F4BEAE80B64FECB9C46E"
+            "pocketbikeracer/CharacterTool:5A224983BCFCEF941774033744D1E72462DF07920BC67E56E585E574BC5F5E34"
+            "sneakking/default:F9E7A29E152B8BA8B1EDCF36301F3BEBE434FA0CB6B877B135B825FDB43A44EE")
+        string(REPLACE ":" ";" bk_parts "${bk_xex}")
+        list(GET bk_parts 0 bk_name)
+        list(GET bk_parts 1 bk_sha)
+        string(REPLACE "/" ";" bk_names "${bk_name}")
+        list(GET bk_names 0 bk_title)
+        list(GET bk_names 1 bk_stem)
+        add_test(NAME xex_unpack_xextool_${bk_title}_${bk_stem}
+                 COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/xex_unpack.py" --check
+                         "${PROJECT_SOURCE_DIR}/source/${bk_title}/game/${bk_stem}.xex" ${bk_sha} --xextool)
+        set_tests_properties(xex_unpack_xextool_${bk_title}_${bk_stem} PROPERTIES SKIP_RETURN_CODE 77)
+    endforeach()
     # tools/fetch_sdks.py's git fallback for source trees, against a local repository (no
     # network; 77 = skipped without git).
     add_test(NAME fetch_sdks_git COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/fetch_sdks.py" --self-test)

@@ -1,9 +1,10 @@
 //! The mod manager (CLAUDE.md §5.6, "Mods Tab").
 //!
-//! * The library is `<data>\mods\<name>\`, one folder per mod, laid out like the game's
+//! * Each game has its own library, `<data>\games\<title>\mods\<name>\` (the `root` passed
+//!   here is `<data>\games\<title>`, tools_ui::mods_scope), one folder per mod, laid out like the game's
 //!   `mods` folder (loose files by their game path, `materials\` for material overrides).
 //!   A folder or a `.zip` dropped on the window, or added with the buttons, is copied in.
-//! * Each profile's `mods.txt` lists its active mods in load order, first wins.
+//! * Each profile's `<title>\mods.txt` lists that game's active mods in load order, first wins.
 //! * At launch the profile's `active-mods` folder is made afresh: the build's own files (the
 //!   PC Settings menu package) first, then the active mods from last to first, so the first
 //!   one's files are the ones left. Files are hard-linked where the drive allows, so even a

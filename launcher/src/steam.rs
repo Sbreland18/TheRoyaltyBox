@@ -8,13 +8,17 @@
 //!
 //! The file is rewritten only while Steam is closed (Steam rewrites it from memory on exit),
 //! and the old one is kept beside it as `shortcuts.vdf.bktrilogy-backup-<seconds>`. The other
-//! shortcuts are kept byte for byte; a shortcut already named "Condemned 2" is replaced.
+//! shortcuts are kept byte for byte; a shortcut of the same name ("BK Trilogy", or one game's
+//! own entry such as "Sneak King (BK Trilogy)") is replaced.
+//!
+//! Entries (CLAUDE.md §11.3): the launcher itself, and/or one per built game that starts it
+//! straight away (`--launch --game <title>`) with the game's procedural icon.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const APP_NAME: &str = "Condemned 2";
+pub const APP_NAME: &str = "BK Trilogy";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -118,20 +122,38 @@ fn text<'a>(m: &'a [(String, Value)], key: &str) -> Option<&'a str> {
     m.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, v)| if let Value::Text(t) = v { Some(t.as_str()) } else { None })
 }
 
-/// The shortcut: the launcher, started with `--launch` (it starts the game with the active
-/// profile and exits). The app id is the one Steam derives for non-Steam games.
-pub fn shortcut(launcher: &Path, icon: &Path) -> Vec<(String, Value)> {
+/// One entry for Steam's list.
+pub struct Entry {
+    pub name: String,
+    pub icon: PathBuf,
+    pub launch_options: String,
+}
+
+/// The launcher's own entry: `--launch` starts the first built game with the active profile
+/// (or opens the launcher when none is built).
+pub fn launcher_entry(launcher: &Path) -> Entry {
+    Entry { name: APP_NAME.into(), icon: launcher.into(), launch_options: "--launch".into() }
+}
+
+/// A game's own entry: it starts that game straight away.
+pub fn game_entry(title: &crate::manifest::Title, icon: &Path) -> Entry {
+    Entry { name: format!("{} ({APP_NAME})", title.name), icon: icon.into(), launch_options: format!("--launch --game {}", title.id) }
+}
+
+/// The shortcut for `entry`, started through the launcher. The app id is the one Steam derives
+/// for non-Steam games (from the exe and the name, so each entry has its own).
+pub fn shortcut(launcher: &Path, entry: &Entry) -> Vec<(String, Value)> {
     let exe = format!("\"{}\"", launcher.display());
-    let appid = crc32(format!("{exe}{APP_NAME}").as_bytes()) | 0x8000_0000;
+    let appid = crc32(format!("{exe}{}", entry.name).as_bytes()) | 0x8000_0000;
     let start = format!("\"{}\"", launcher.parent().unwrap_or(Path::new("")).display());
     vec![
         ("appid".into(), Value::Number(appid)),
-        ("AppName".into(), Value::Text(APP_NAME.into())),
+        ("AppName".into(), Value::Text(entry.name.clone())),
         ("Exe".into(), Value::Text(exe)),
         ("StartDir".into(), Value::Text(start)),
-        ("icon".into(), Value::Text(icon.display().to_string())),
+        ("icon".into(), Value::Text(entry.icon.display().to_string())),
         ("ShortcutPath".into(), Value::Text(String::new())),
-        ("LaunchOptions".into(), Value::Text("--launch".into())),
+        ("LaunchOptions".into(), Value::Text(entry.launch_options.clone())),
         ("IsHidden".into(), Value::Number(0)),
         ("AllowDesktopConfig".into(), Value::Number(1)),
         ("AllowOverlay".into(), Value::Number(1)),
@@ -145,12 +167,12 @@ pub fn shortcut(launcher: &Path, icon: &Path) -> Vec<(String, Value)> {
     ]
 }
 
-/// Adds (or replaces) the Condemned 2 shortcut in `vdf`, keeping a backup. Returns the backup.
-pub fn add_to(vdf: &Path, launcher: &Path, icon: &Path) -> io::Result<Option<PathBuf>> {
+/// Adds (or replaces) `entries` in `vdf`, keeping a backup. Returns the backup.
+pub fn add_to(vdf: &Path, launcher: &Path, entries: &[Entry]) -> io::Result<Option<PathBuf>> {
     let old = if vdf.is_file() { fs::read(vdf)? } else { Vec::new() };
     let mut list = parse(&old)?;
-    list.retain(|m| text(m, "AppName") != Some(APP_NAME));
-    list.push(shortcut(launcher, icon));
+    list.retain(|m| !entries.iter().any(|e| text(m, "AppName") == Some(e.name.as_str())));
+    list.extend(entries.iter().map(|e| shortcut(launcher, e)));
     let backup = if old.is_empty() {
         None
     } else {
@@ -234,7 +256,7 @@ mod tests {
         let before = parse(&fs::read(&vdf).unwrap()).unwrap();
         assert_eq!(serialize(&before), fs::read(&vdf).unwrap(), "byte for byte");
         let launcher = PathBuf::from(r"C:\BKTrilogyLauncher\BKTrilogyLauncher.exe");
-        add_to(&vdf, &launcher, &launcher).unwrap();
+        add_to(&vdf, &launcher, &[launcher_entry(&launcher)]).unwrap();
         let after = parse(&fs::read(&vdf).unwrap()).unwrap();
         assert_eq!(&after[..before.len()], &before[..]);
         assert_eq!(after.len(), before.len() + 1);
@@ -264,7 +286,7 @@ mod tests {
         fs::write(&vdf, &bytes).unwrap();
 
         let launcher = PathBuf::from(r"C:\Users\x\AppData\Local\BKTrilogyLauncher\BKTrilogyLauncher.exe");
-        let backup = add_to(&vdf, &launcher, &launcher).unwrap().unwrap();
+        let backup = add_to(&vdf, &launcher, &[launcher_entry(&launcher)]).unwrap().unwrap();
         assert_eq!(fs::read(backup).unwrap(), bytes);
         let list = parse(&fs::read(&vdf).unwrap()).unwrap();
         assert_eq!(list.len(), 2);
@@ -272,11 +294,25 @@ mod tests {
         assert_eq!(text(&list[1], "AppName"), Some(APP_NAME));
         assert_eq!(text(&list[1], "LaunchOptions"), Some("--launch"));
         // Adding again replaces, not duplicates.
-        add_to(&vdf, &launcher, &launcher).unwrap();
+        add_to(&vdf, &launcher, &[launcher_entry(&launcher)]).unwrap();
         assert_eq!(parse(&fs::read(&vdf).unwrap()).unwrap().len(), 2);
+        // Per-game entries beside it, each with its own name, app id, icon and launch options.
+        let sk = &crate::manifest::TITLES[2];
+        let bb = &crate::manifest::TITLES[0];
+        let icon = dir.join("sneakking.png");
+        add_to(&vdf, &launcher, &[game_entry(sk, &icon), game_entry(bb, &dir.join("bigbumpin.png"))]).unwrap();
+        let list = parse(&fs::read(&vdf).unwrap()).unwrap();
+        assert_eq!(list.len(), 4);
+        assert_eq!(text(&list[2], "AppName"), Some("Sneak King (BK Trilogy)"));
+        assert_eq!(text(&list[2], "LaunchOptions"), Some("--launch --game sneakking"));
+        assert_eq!(text(&list[2], "icon"), Some(icon.display().to_string().as_str()));
+        let ids: Vec<&Value> = list.iter().filter_map(|m| m.iter().find(|(k, _)| k == "appid").map(|(_, v)| v)).collect();
+        assert!(ids[1] != ids[2] && ids[2] != ids[3], "each entry its own app id");
+        add_to(&vdf, &launcher, &[game_entry(sk, &icon)]).unwrap();
+        assert_eq!(parse(&fs::read(&vdf).unwrap()).unwrap().len(), 4, "replaced, not duplicated");
         // No file yet: one is made, with no backup.
         let fresh = dir.join("u2").join("config").join("shortcuts.vdf");
-        assert!(add_to(&fresh, &launcher, &launcher).unwrap().is_none());
+        assert!(add_to(&fresh, &launcher, &[launcher_entry(&launcher)]).unwrap().is_none());
         assert_eq!(parse(&fs::read(&fresh).unwrap()).unwrap().len(), 1);
     }
 }
