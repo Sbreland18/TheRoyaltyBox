@@ -1,4 +1,4 @@
-# Phase 7 wrap-up so far (2026-12-17)
+# Phase 7 wrap-up so far (2026-12-17, rounds 65-66)
 
 This page lists each CLAUDE.md §11 item for each title, its state after round 65, and where to
 find it. It also covers the items carried from earlier phases that round 65 closed. Phase 7 is
@@ -46,8 +46,8 @@ Menu, Desktop or Steam.
 | Vulkan read-back inside a frame | done (Create Character picture = D3D12, max diff 1/255) | shared | shared | `VulkanDevice::SplitFrame` |
 | King Games ident length | done: not a bug | done: not a bug | done: not a bug | one file in all three games: video 5.338 s, sound to about 5.5 s, then silence to 7.574 s |
 | Company idents skippable | already skips | kept unskippable: no button changes them | already skips | the game's splash screens have no button action |
-| PlayStation Y | done | open (`Y.TDX` not identified) | done | identities read from the packages |
-| PlayStation X | done (before) | open (`X.TDX` not identified) | done (online screens only) | |
+| PlayStation Y | done | done (round 66, `WadExtract`) | done | identities read from the game files |
+| PlayStation X | done (before) | done (round 66) | done (online screens only) | |
 | PlayStation LB / RB / LT / RT | done (online lobby only, hidden offline) | none in the game | none in the game | drawn as L1 / R1 / L2 / R2 tabs |
 
 ## How the round 65 prompt identities were found
@@ -68,6 +68,23 @@ same way:
 Only identities, sizes and formats are in the code. The drawings are made by the runtime, and
 `ButtonGlyphsTest` checks them. `BK_GLYPH_KNOWN_PREVIEW=<dir>` writes the drawings out for
 viewing.
+
+## Pocketbike Racer's data files (round 66)
+
+`WadExtract <wad> list|extract <dir>|verify [FILTER]` reads `data360.wad` and `dataXB1.wad`
+read-only. Both verify completely. The X and Y prompt identities came from
+`DATA/FRONTEND/IMAGES/X.TDX` and `Y.TDX`. The same reading of `A.TDX` and `B.TDX` reproduces the
+identities seen in game. The front-end scripts are readable now, too. They show that the
+company idents have no skip action, and the mods layer can name the files they replace.
+
+## PC Settings rows on screen (round 66)
+
+Every page of the PC Settings panel was stepped through on screen, opened from the options menu and
+from the pause menu of all three games (six runs, controller only, with screenshots of each scroll
+position and of each page's last rows). All rows appear in all six, including "Off-screen foliage"
+on the Ray Tracing page. With the scratch settings (no traced effect on) it shows as unavailable, with
+the reason "Needs a ray-traced effect on". Pocketbike Racer's pause menu now reads RESUME / OPTIONS /
+ACHIEVEMENTS / PC SETTINGS / MAIN MENU, so scripted routes need one more RIGHT than in round 59.
 
 ## Release package (round 65)
 
@@ -91,8 +108,6 @@ whole Windows download. Nothing was tagged, uploaded or signed.
 * Linux: the builder's Linux path and the `.AppImage` (with its `Xvfb` smoke test) were not
   built or run. There is no Linux machine, WSL or Steam Deck here.
 * `v0.1.0`: no tag, release, upload or signing. These wait for the owner.
-* Pocketbike Racer's X and Y prompts. No checked screen shows them, and the wad that holds
-  them is compressed in a format the tools here cannot read.
 * The new prompt identities were checked against the package data and in the unit test, not on
   screen. Big Bumpin's LB / RB / LT / RT appear only in the hidden online lobby. A screen with
   Big Bumpin' or Sneak King Y was not reached by a script.
@@ -101,11 +116,9 @@ whole Windows download. Nothing was tagged, uploaded or signed.
 
 ## Questions for the owner
 
-1. Five local commits on `phase5` are waiting for your push approval (rounds 62-65). Push them
-   to `origin/phase5`?
+1. Round 65 and 66 commits are local on `phase5` (the first four were pushed on your approval).
+   Push the rest to `origin/phase5`?
 2. Is a launcher-only Windows package the release you want? The games are built on each
    player's PC from their own discs.
-3. Pocketbike Racer's X and Y: shall I keep looking for a screen that shows them, or decode the
-   wad format to read them directly?
-4. Linux `.AppImage`: build it through a GitHub Actions runner, or leave it for a Linux machine
-   of yours?
+3. The Linux `.AppImage` is to be built in the cloud container (coordinator's plan); nothing is
+   needed from this PC for it.

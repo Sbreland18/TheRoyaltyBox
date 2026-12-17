@@ -166,6 +166,7 @@ int main()
         Expect(ButtonGlyphs::MatchKnown(0xF365DC9FC61C9D90ull, 64, 64, kind) && kind == ButtonGlyphs::Kind::FaceY, "known: Sneak King Y");
         Expect(ButtonGlyphs::MatchKnown(0x42677416691AE0C8ull, 64, 32, kind) && kind == ButtonGlyphs::Kind::ShoulderL, "known: Big Bumpin' LB");
         Expect(ButtonGlyphs::MatchKnown(0x45A9F3F46397A7E2ull, 32, 64, kind) && kind == ButtonGlyphs::Kind::TriggerR, "known: Big Bumpin' RT");
+        Expect(ButtonGlyphs::MatchKnown(0x2614B48A8FA8155Dull, 32, 32, kind) && kind == ButtonGlyphs::Kind::FaceY, "known: Pocketbike Racer Y");
         const ButtonGlyphs::Image y = ButtonGlyphs::DrawKnown(0xAF72D6B6288E31CCull, ButtonGlyphs::Kind::FaceY, 64, 64);
         const uint8_t* side = &y.texels[(size_t(32 + 8) * 64 + 32 + 14) * 4]; // the triangle's lower right side
         bool green = false;
@@ -191,7 +192,9 @@ int main()
                 {0x42677416691AE0C8ull, ButtonGlyphs::Kind::ShoulderL, 64, 32, "bb_lb"}, {0x99F63A85DF98496Cull, ButtonGlyphs::Kind::ShoulderR, 64, 32, "bb_rb"},
                 {0xB9CA8CF5DDA33E80ull, ButtonGlyphs::Kind::TriggerL, 32, 64, "bb_lt"},  {0x45A9F3F46397A7E2ull, ButtonGlyphs::Kind::TriggerR, 32, 64, "bb_rt"},
                 {0x3CA1BEA9CD7F4138ull, ButtonGlyphs::Kind::FaceA, 64, 64, "sk_a"},     {0xCEDA16F531DD7EBCull, ButtonGlyphs::Kind::FaceB, 64, 64, "sk_b"},
-                {0x5B9385BE14185212ull, ButtonGlyphs::Kind::FaceX, 64, 64, "sk_x"},     {0xF365DC9FC61C9D90ull, ButtonGlyphs::Kind::FaceY, 64, 64, "sk_y"}};
+                {0x5B9385BE14185212ull, ButtonGlyphs::Kind::FaceX, 64, 64, "sk_x"},     {0xF365DC9FC61C9D90ull, ButtonGlyphs::Kind::FaceY, 64, 64, "sk_y"},
+                {0xB32AB032281C803Full, ButtonGlyphs::Kind::FaceA, 32, 32, "pbr_a"},    {0x8B168E0B14DF72F9ull, ButtonGlyphs::Kind::FaceB, 32, 32, "pbr_b"},
+                {0x74643B3ED49C1D0Eull, ButtonGlyphs::Kind::FaceX, 32, 32, "pbr_x"},    {0x2614B48A8FA8155Dull, ButtonGlyphs::Kind::FaceY, 32, 32, "pbr_y"}};
             for (const auto& [id, k, w, h, name] : shown)
             {
                 ButtonGlyphs::Image im = ButtonGlyphs::DrawKnown(id, k, w, h);

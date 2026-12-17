@@ -67,10 +67,9 @@
 * Unlocked frame rate: only the systems listed in docs/phase4-pc-features.md were audited.
 * Pocketbike Racer's draw translation still limits the full grid start (about 40 fps): guest
   vertex and index change detection hashes about 9 KB per draw.
-* PlayStation prompts: Pocketbike Racer's X and Y (`X.TDX`, `Y.TDX` in the compressed
-  `data360.wad`) have no identity yet: no checked screen shows them, and the wad cannot be read
-  outside the game. Sneak King's stick prompts (`hud_button_lstick` / `rstick`) keep the Xbox
-  image. The round 65 identities (below) were read from the packages, not seen on screen.
+* PlayStation prompts: Sneak King's stick prompts (`hud_button_lstick` / `rstick`) keep the
+  Xbox image. The round 65-66 identities (below) were read from the game files, not seen on
+  screen.
 
 ## Closed in round 65 (2026-12-17)
 
@@ -92,3 +91,15 @@
   * Sneak King: Y (the in-level `hud_button_y` is the same texture) and X (online screens
     only).
   * Sneak King and Pocketbike Racer have no shoulder or trigger images.
+
+## Closed in round 66 (2026-12-17)
+
+* Pocketbike Racer's `.wad` format is known. `WadExtract` (runtime/tools/wad_extract.cpp) lists,
+  extracts and verifies its members, read-only. Both `data360.wad` and `dataXB1.wad` verify: 3,360
+  files in 340 folders, 3,506 zlib chunks each. The layout is at the top of the tool's source.
+* Pocketbike Racer X and Y prompts (`DATA/FRONTEND/IMAGES/X.TDX`, `Y.TDX`) are in `kKnown`. A TDX is
+  a 16-byte header and then the texture as uploaded: hashing A.TDX and B.TDX gives exactly the
+  identities `--dump-textures` recorded.
+* The company idents' scripts (`DATA/FRONTEND/SPLASH_PUB.TXT`, `SPLASH_DEV.TXT`) are one MOVIE and a
+  ONE_WAY_JUMP to the next screen when it ends, with no CONTROL_ACTION. That confirms they are
+  unskippable in the game itself.

@@ -1094,6 +1094,16 @@ if(NOT TARGET AsfAudioLevels)
     endif()
 endif()
 
+# wad_extract (tools/wad_extract.cpp): lists, extracts and verifies Pocketbike Racer's .wad members
+# (read-only; extract into build\ or a scratch folder, never into the repository).
+if(NOT TARGET WadExtract)
+    add_executable(WadExtract tools/wad_extract.cpp)
+    target_link_libraries(WadExtract PRIVATE BKZlib)
+    if(NOT WIN32)
+        target_compile_options(WadExtract PRIVATE "${BK_HOST_COMPAT}")
+    endif()
+endif()
+
 # arch_extract (tools/arch_extract.cpp): lists, extracts and verifies the title's .Arch02 members
 # (read-only; extract into build\, never into the repository).
 add_executable(ArchExtract tools/arch_extract.cpp kernel/game_archive.cpp kernel/lzx_decoder.cpp kernel/log.cpp)

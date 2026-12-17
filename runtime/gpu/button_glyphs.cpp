@@ -509,6 +509,9 @@ namespace
         {0x99F63A85DF98496Cull, 64, 32, ButtonGlyphs::Kind::ShoulderR, Style::BigBumpin}, // DXT3
         {0xB9CA8CF5DDA33E80ull, 32, 64, ButtonGlyphs::Kind::TriggerL, Style::BigBumpin},  // DXT3
         {0x45A9F3F46397A7E2ull, 32, 64, ButtonGlyphs::Kind::TriggerR, Style::BigBumpin},  // DXT3
+        // Round 66: Pocketbike Racer's FrontEnd\IMAGES\X.TDX and Y.TDX, read with WadExtract.
+        {0x74643B3ED49C1D0Eull, 32, 32, ButtonGlyphs::Kind::FaceX, Style::Pocketbike}, // DXT5
+        {0x2614B48A8FA8155Dull, 32, 32, ButtonGlyphs::Kind::FaceY, Style::Pocketbike}, // DXT5
     };
     const Known* FindKnown(uint64_t identity, uint32_t width, uint32_t height)
     {
