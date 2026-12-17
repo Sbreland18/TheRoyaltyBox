@@ -394,7 +394,39 @@ alpha-tested, so keeping it is more than a change of filter.
 * **Expected cost:** a BLAS build per new kept chunk, as the opaque cache, and one more any-hit
   path in the shadow traces. Measure it on the gate's route against round 60's soft run.
 
+## Round 62: off-screen foliage casters, built
+
+`RtOffscreenFoliage` (graphics.ini, default `off`, in no preset; PC Settings > Graphics
+"Off-screen foliage", greyed without a ray-traced effect or without the static geometry cache).
+
+* **What it keeps** (runtime/rt/rt_scene.cpp, `UpdateKeptCasters`): draws that are alpha-tested
+  and textured, stable, not sky, within 6000 units of the eye; at most 64 casters, 24 MB and 4
+  new ones a frame; dropped past 1.5x the range, then farthest first.
+* **Each kept caster has:**
+  * its own vertex buffer and non-opaque BLAS (mask 2);
+  * a 256x256 R8 copy of its texture's alpha (a compute pass at the mip nearest 256), sampled
+    through the bindless table with swizzle (1,1,1,a), so the texture cache may free the original.
+* **How shadow rays read it:** each frame its vertices are appended after the frame's own in the
+  capture buffer, and its hit-table entry points at them. The shadow shaders are unchanged: the
+  alpha test reads the kept UVs and the kept alpha.
+* **Measured at the forest gate** (D3D12, RTX 5090, hard shadows, 3440x1440):
+  * 8 to 18 casters kept, 3,300 to 23,500 triangles, 0.7 to 3.3 MB (vertices and alpha;
+    their BLAS besides);
+  * GPU 1.63 / 1.35 ms a frame on vs 1.61 / 1.33 ms off (about +0.02 ms); 140 vs 144 fps.
+  * Vulkan: the same counts (9 to 11 casters, 1.2 to 1.8 MB) and no errors. On the walk to the
+    gate the log once had "4 not drawn this frame": the kept copies stood in for those 4.
+* **What it changes at the gate: nothing visible yet.**
+  * `--rt-view sun` and the lit image match with the setting on and off, also with Photo Mode
+    looking up into the canopy and back down at the bush's shadow.
+  * The log shows why: "0 not drawn this frame". Sneak King still draws every kept caster
+    there, so the frame's own draws already cast those shadows.
+  * The gate's ground shadows come from the bush and the trunks; the leaf cards over the gate
+    are on screen whenever their shadow is.
+  * Where the game does cull a caster (far behind the camera, or turned away), the kept copy
+    stands in. That case still needs a route that shows it.
+
 ## Next
 
-* **Off-screen shadow casters:** the canopy at Sneak King's forest gate (round 60; the design in round 61).
+* **Off-screen foliage:** find a Sneak King view where the game culls a canopy draw while its shadow
+  is on screen, and compare on vs off there.
 * **Spot lights** in Big Bumpin' and Sneak King: find a scene that has one.

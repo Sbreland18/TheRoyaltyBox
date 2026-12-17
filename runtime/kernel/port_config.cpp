@@ -142,6 +142,9 @@ RtGi = off
 # For the ray-traced effects above: keep still geometry the camera has seen, so walls and
 # objects off screen still cast shadows.
 RtStaticCache = on
+# For RtStaticCache: also keep leaves and fences the camera has seen (their texture's holes
+# included), so trees off screen still cast dappled shadows. A few MB of video memory.
+RtOffscreenFoliage = off
 # For RtGi: ReSTIR sampling, which reuses bounce-light samples across frames and between
 # neighbouring pixels (smoother bounce light).
 RtRestir = on
@@ -472,6 +475,8 @@ Preset = custom
                     ok = ParseBool(value, c.rt_gi);
                 else if (Is(name, "RtStaticCache"))
                     ok = ParseBool(value, c.rt_static_cache);
+                else if (Is(name, "RtOffscreenFoliage"))
+                    ok = ParseBool(value, c.rt_offscreen_foliage);
                 else if (Is(name, "RtRestir"))
                     ok = ParseBool(value, c.rt_restir);
                 else if (Is(name, "RtNrd"))

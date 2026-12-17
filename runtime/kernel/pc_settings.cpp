@@ -214,6 +214,9 @@ namespace
                               "Traces full light paths for the bounced light (with ReSTIR). The most demanding setting."},
                              {"Static geometry cache", "RtStaticCache", Store::Graphics, kOnOff,
                               "Keeps still geometry the camera has seen, so what is off screen still casts shadows."},
+                             {"Off-screen foliage", "RtOffscreenFoliage", Store::Graphics, kOnOff,
+                              "Also keeps leaves and fences the camera has seen, holes included, so trees off screen still "
+                              "cast dappled shadows."},
                              {"Bounces", "RtBounces", Store::Graphics, Range(1, 8, 1),
                               "How many times a path-traced ray bounces. More: brighter, slower."},
                              {"Denoising", "", Store::Header, {}, ""},
@@ -401,6 +404,10 @@ namespace
             return "Needs Shadows and Soft shadows on.";
         if (k == "RtStaticCache" && !On("RtShadows") && !On("RtAo") && !On("RtReflections") && !gi && !pt)
             return "Needs a ray-traced effect on.";
+        if (k == "RtOffscreenFoliage" && !On("RtShadows") && !On("RtAo") && !On("RtReflections") && !gi && !pt)
+            return "Needs a ray-traced effect on.";
+        if (k == "RtOffscreenFoliage" && !On("RtStaticCache"))
+            return "Needs Static geometry cache on.";
         if ((k == "RtNrcRadiance" || k == "RtNrcFeatureSize") && (!On("RtNrc") || !pt))
             return "Needs Path tracing and Neural Radiance Cache on.";
         if (k == "HideLiveMenuEntries" && !On("SystemLinkOffline"))

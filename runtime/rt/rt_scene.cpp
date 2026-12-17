@@ -2118,6 +2118,9 @@ Rhi::Texture* RtScene::OnSceneCaptured(const CapturedScene& scene)
     add(*m_blas_alpha, alpha, 2);
     if (m_static_cache || m_view == DebugView::Cache || m_view == DebugView::Behind)
         UpdateStaticCache(scene, instances);
+    m_kept_hits.clear();
+    if (m_keep_casters && m_static_cache)
+        UpdateKeptCasters(scene, instances);
     bool tlas_built = false;
     if (!instances.empty())
     {
@@ -2549,8 +2552,182 @@ void RtScene::DropCached(std::unordered_map<uint64_t, CachedDraw>::iterator it)
     m_cached.erase(it);
 }
 
+namespace
+{
+    // The kept casters' alpha (RtScene::KeepCaster): the draw's texture's alpha, sampled with its
+    // own sampler at the copy's texel centres (the mip level that matches), into an R8 texture.
+    constexpr char kAlphaCopyShader[] = R"HLSL(
+cbuffer Constants : register(b0)
+{
+    uint4 g_Copy; // x: the texture, y: the sampler, z: width, w: height (the copy's)
+};
+Texture2D<float4> g_Textures[] : register(t0, space10);
+SamplerState g_Samplers[] : register(s0, space11);
+RWTexture2D<float4> g_Output : register(u0);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= g_Copy.z || id.y >= g_Copy.w)
+        return;
+    uint w, h;
+    g_Textures[g_Copy.x].GetDimensions(w, h);
+    const float level = max(0.0, log2(max(float(w) / float(g_Copy.z), float(h) / float(g_Copy.w))));
+    const float2 uv = (float2(id.xy) + 0.5) / float2(g_Copy.zw);
+    const float a = g_Textures[g_Copy.x].SampleLevel(g_Samplers[g_Copy.y], uv, level).a;
+    g_Output[id.xy] = float4(a, a, a, a);
+}
+)HLSL";
+}
+
+bool RtScene::KeepCaster(const CapturedScene& scene, const CapturedDraw& d, const Bounds& bounds)
+{
+    if (m_alpha_copy == nullptr && !m_alpha_copy_failed)
+    {
+        std::string error;
+        m_alpha_copy = m_device.CreateComputePipeline(kAlphaCopyShader, "Kept casters: alpha copy", error);
+        if (m_alpha_copy == nullptr)
+        {
+            m_alpha_copy_failed = true;
+            LOG_RT(ERROR, "Off-screen foliage: the alpha copy shader did not build; nothing is kept:\n%s", error.c_str());
+        }
+    }
+    if (m_alpha_copy == nullptr)
+        return false;
+    // A square copy, kKeptAlphaSize a side (the shader picks the source's mip level for it).
+    const uint32_t width = kKeptAlphaSize, height = kKeptAlphaSize;
+    KeptCaster k;
+    k.vertex_count = d.vertex_count;
+    k.vertices = m_device.CreateBuffer(d.vertex_count * Rhi::kCapturedVertexBytes, "ray tracing kept caster vertices");
+    k.blas = m_device.CreateAccelerationStructure("ray tracing kept caster BLAS");
+    Rhi::TextureDesc td;
+    td.width = width;
+    td.height = height;
+    td.format = Rhi::Format::R8_UNORM;
+    td.unordered_access = true;
+    td.name = "ray tracing kept caster alpha";
+    k.alpha = m_device.CreateTexture(td);
+    if (k.vertices == nullptr || k.blas == nullptr || k.alpha == nullptr)
+        return false;
+    Rhi::ScopedMarker marker(m_device, "RT: kept caster");
+    m_device.CopyBuffer(*k.vertices, 0, *scene.positions, d.first_vertex * Rhi::kCapturedVertexBytes, d.vertex_count * Rhi::kCapturedVertexBytes);
+    Rhi::RayGeometry g;
+    g.vertices = k.vertices.get();
+    g.vertex_count = d.vertex_count;
+    if (!m_device.BuildBottomLevel(*k.blas, {g}, false))
+        return false;
+    struct
+    {
+        uint32_t copy[4];
+    } c{{d.texture, d.sampler, width, height}};
+    Rhi::ComputeBindings bind;
+    bind.constants = &c;
+    bind.constants_size = sizeof(c);
+    bind.output = k.alpha.get();
+    m_device.Dispatch(*m_alpha_copy, bind, (width + 7) / 8, (height + 7) / 8, 1);
+    Rhi::Swizzle alpha_only;
+    alpha_only.c[0] = alpha_only.c[1] = alpha_only.c[2] = 5; // white, its alpha from the copy
+    alpha_only.c[3] = 0;
+    k.alpha_index = m_device.TextureIndex(*k.alpha, alpha_only);
+    k.sampler = d.sampler;
+    for (int i = 0; i < 3; i++)
+        k.eye[i] = scene.camera.eye[i];
+    k.bounds = bounds;
+    k.last_seen = m_frames + 1;
+    k.bytes = d.vertex_count * Rhi::kCapturedVertexBytes + width * height;
+    m_kept_bytes += k.bytes;
+    m_kept_made++;
+    m_kept[d.cache_key] = std::move(k);
+    return true;
+}
+
+void RtScene::UpdateKeptCasters(const CapturedScene& scene, std::vector<Rhi::RayInstance>& instances)
+{
+    const uint64_t now = m_frames + 1;
+    auto distance = [&](const Bounds& b) {
+        double d2 = 0;
+        for (int k = 0; k < 3; k++)
+        {
+            const double e = scene.camera.eye[k];
+            const double d = e < b.lo[k] ? b.lo[k] - e : e > b.hi[k] ? e - b.hi[k] : 0.0;
+            d2 += d * d;
+        }
+        return std::sqrt(d2);
+    };
+    auto drop = [&](std::unordered_map<uint64_t, KeptCaster>::iterator it) {
+        m_kept_bytes -= it->second.bytes;
+        m_kept_dropped++;
+        return m_kept.erase(it); // the device keeps its resources until the GPU is done with them
+    };
+    // This frame's alpha-tested draws: seen, moved, or new and still.
+    uint32_t made = 0;
+    for (const CapturedDraw& d : scene.draws)
+    {
+        if (!d.alpha_test || !d.has_texture || d.vertex_count < 3)
+            continue;
+        const auto t = m_tracks.find(d.cache_key);
+        if (auto it = m_kept.find(d.cache_key); it != m_kept.end())
+        {
+            if (t != m_tracks.end() && t->second.frame + 8 >= now && !SameBounds(t->second.bounds, it->second.bounds))
+                drop(it); // it moved
+            else
+                it->second.last_seen = now;
+            continue;
+        }
+        if (made >= kKeptPerFrame || t == m_tracks.end() || t->second.stable < kStaticFrames || t->second.frame + 8 < now ||
+            t->second.near || t->second.sky || t->second.dropped >= kMaxDrops || distance(t->second.bounds) > kKeptRange)
+            continue;
+        if (KeepCaster(scene, d, t->second.bounds))
+            made++;
+    }
+    // Too far, or over the count or bytes: the farthest first.
+    for (auto it = m_kept.begin(); it != m_kept.end();)
+        it = distance(it->second.bounds) > 1.5 * kKeptRange ? drop(it) : std::next(it);
+    while (!m_kept.empty() && (m_kept.size() > kKeptCasters || m_kept_bytes > kKeptBytes))
+    {
+        auto far = m_kept.begin();
+        for (auto it = m_kept.begin(); it != m_kept.end(); ++it)
+            if (distance(it->second.bounds) > distance(far->second.bounds))
+                far = it;
+        drop(far);
+    }
+    // Their vertices after the frame's own in the capture buffer (the hit table's draws read
+    // their texture coordinates there), and their instances, alpha-tested.
+    uint32_t at = scene.vertex_count;
+    const uint32_t capacity = scene.positions != nullptr ? scene.positions->Size() / Rhi::kCapturedVertexBytes : 0;
+    Rhi::ScopedMarker marker(m_device, "RT: kept casters");
+    for (const auto& [key, k] : m_kept)
+    {
+        if (at + k.vertex_count > capacity)
+            break;
+        m_device.CopyBuffer(*scene.positions, at * Rhi::kCapturedVertexBytes, *k.vertices, 0, k.vertex_count * Rhi::kCapturedVertexBytes);
+        Rhi::RayInstance instance;
+        instance.blas = k.blas.get();
+        instance.mask = 2;
+        for (int i = 0; i < 3; i++)
+            instance.transform[i * 4 + 3] = float(k.eye[i] - double(scene.camera.eye[i]));
+        instance.id = uint32_t(m_geometry_starts.size());
+        m_geometry_starts.push_back(at / 3);
+        m_kept_hits.push_back({at / 3, k.alpha_index, k.sampler});
+        instances.push_back(instance);
+        at += k.vertex_count;
+    }
+    if ((now % 600) == 2)
+    {
+        uint32_t vertices = 0, unseen = 0;
+        for (const auto& [key, k] : m_kept)
+            vertices += k.vertex_count, unseen += k.last_seen != now ? 1 : 0;
+        LOG_RT(INFO, "Off-screen foliage: %zu alpha-tested casters kept (%u not drawn this frame), %u triangles, %.2f MB "
+               "(vertices and alpha; their BLAS besides); %llu kept, %llu dropped in all",
+               m_kept.size(), unseen, vertices / 3, double(m_kept_bytes) / (1 << 20), static_cast<unsigned long long>(m_kept_made),
+               static_cast<unsigned long long>(m_kept_dropped));
+    }
+}
+
+
 void RtScene::ClearStaticCache()
 {
+    m_kept.clear();
+    m_kept_bytes = 0;
     for (uint32_t i = 0; i < m_chunks.size(); i++)
         FreeChunk(i);
     m_chunks.clear();
@@ -2573,6 +2750,13 @@ void RtScene::BuildHitTable(const CapturedScene& scene)
         data.push_back(d.sampler);
         data.push_back((d.has_texture ? 1u : 0u) | (d.alpha_test ? 2u : 0u));
     }
+    for (const KeptHit& k : m_kept_hits) // after the frame's: their triangles come after its own
+    {
+        data.push_back(k.first_triangle);
+        data.push_back(k.texture);
+        data.push_back(k.sampler);
+        data.push_back(3u); // textured, alpha-tested
+    }
     // Then each draw's material (DrawEmissive, DrawRoughnessMetallic): emitted light (float3),
     // roughness and metallic as 16-bit fractions.
     for (const CapturedDraw& d : scene.draws)
@@ -2582,7 +2766,12 @@ void RtScene::BuildHitTable(const CapturedScene& scene)
         const auto fraction = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)); };
         data.push_back(fraction(d.roughness) | fraction(d.metallic) << 16);
     }
-    m_hit_draws = uint32_t(scene.draws.size());
+    for (size_t i = 0; i < m_kept_hits.size(); i++)
+    {
+        data.insert(data.end(), {0u, 0u, 0u}); // no emitted light
+        data.push_back(65535u);                // roughness 1, metallic 0
+    }
+    m_hit_draws = uint32_t(scene.draws.size() + m_kept_hits.size());
     m_hit_lights_at = uint32_t(data.size());
     PackLights(scene, data);
     m_hit_lights = uint32_t(scene.lights.size());
