@@ -6,7 +6,7 @@ use crate::evidence::{self, Candidate};
 use crate::manifest::{TITLES, Title};
 use crate::pipeline::{self, Paths, Report, StepState};
 use crate::setup;
-use crate::{AppWindow, BuildStep, GameCard};
+use crate::{AchRow, AppWindow, BuildStep, GameCard};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -51,6 +51,52 @@ thread_local! {
     static BUILDING: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// A built title's achievements and the active profile's unlocks (achievements.rs).
+pub fn achievements(p: &Paths, t: &Title) -> Option<crate::achievements::Summary> {
+    if !p.built(t) {
+        return None;
+    }
+    crate::achievements::load(&p.xex(t, &t.exes[0]), t.title_id, &p.profile_dir(t).join("saves"))
+}
+
+/// A FILETIME (100 ns since 1601, UTC) as a date.
+fn date(filetime: u64) -> String {
+    let days = (filetime / 10_000_000).saturating_sub(11_644_473_600) / 86_400;
+    // Civil from days (Howard Hinnant's algorithm), days since 1970-01-01.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn show_achievements(app: &AppWindow, root: &Path, which: usize) {
+    let Some(t) = TITLES.get(which) else { return };
+    let Some(s) = achievements(&paths(root), t) else { return };
+    let rows: Vec<AchRow> = s
+        .list
+        .iter()
+        .map(|a| AchRow {
+            name: a.name.clone().into(),
+            desc: (if a.unlocked != 0 || a.locked_desc.is_empty() { &a.unlocked_desc } else { &a.locked_desc }).clone().into(),
+            score: a.gamerscore as i32,
+            earned: a.unlocked != 0,
+            when: if a.unlocked != 0 { date(a.unlocked).into() } else { "".into() },
+        })
+        .collect();
+    app.set_ach_title(t.name.into());
+    app.set_ach_summary(
+        format!("{} of {} earned · {} of {} G · profile \"{}\"", s.earned(), s.list.len(), s.earned_score(), s.total_score(), setup::active_profile(root)).into(),
+    );
+    app.set_ach_rows(ModelRc::new(VecModel::from(rows)));
+    app.set_ach_open(true);
+}
+
 /// The status pill: 0 Needs Dump, 1 Ready to Build, 2 Building..., 3 Ready to Play.
 fn card(p: &Paths, t: &'static Title, copy: Option<&Candidate>, building: bool) -> GameCard {
     let (status, text, detail) = if building {
@@ -62,7 +108,20 @@ fn card(p: &Paths, t: &'static Title, copy: Option<&Candidate>, building: bool) 
     } else {
         (0, "Needs Dump", "Add your own disc image, GOD package or extracted folder.".to_string())
     };
-    GameCard { id: t.id.into(), name: t.name.into(), tagline: t.tagline.into(), status, status_text: text.into(), detail: detail.into() }
+    let (score, has_achievements) = match achievements(p, t) {
+        Some(s) => (format!("{} of {} achievements · {} of {} G", s.earned(), s.list.len(), s.earned_score(), s.total_score()), true),
+        None => ("Achievements appear once it is built".to_string(), false),
+    };
+    GameCard {
+        id: t.id.into(),
+        name: t.name.into(),
+        tagline: t.tagline.into(),
+        status,
+        status_text: text.into(),
+        detail: detail.into(),
+        score: score.into(),
+        has_achievements,
+    }
 }
 
 struct UiReport {
@@ -144,6 +203,19 @@ pub fn refresh(app: &AppWindow, root: &Path) {
     let cards: Vec<GameCard> =
         TITLES.iter().map(|t| card(&p, t, copies.iter().find(|(x, _)| x.id == t.id).map(|(_, c)| c), building.contains(&t.id))).collect();
     app.set_cards(ModelRc::new(VecModel::from(cards)));
+    // The Royal Gamerscore bar: every built game together.
+    let all: Vec<crate::achievements::Summary> = TITLES.iter().filter_map(|t| achievements(&p, t)).collect();
+    let (earned, total) = (all.iter().map(|s| s.earned_score()).sum::<u32>(), all.iter().map(|s| s.total_score()).sum::<u32>());
+    let (got, count) = (all.iter().map(|s| s.earned()).sum::<usize>(), all.iter().map(|s| s.list.len()).sum::<usize>());
+    app.set_score_progress(if total > 0 { earned as f32 / total as f32 } else { 0.0 });
+    app.set_score_text(
+        if all.is_empty() {
+            "Build a game to start: 600 G across the trilogy".to_string()
+        } else {
+            format!("{earned} of {total} G · {got} of {count} achievements · {} of 3 games", all.len())
+        }
+        .into(),
+    );
     app.set_build_source(p.source.display().to_string().into());
     app.set_build_copy(copies.iter().map(|(t, c)| format!("{}: {} ({})", t.name, c.path.display(), c.kind.name())).collect::<Vec<_>>().join("   ").into());
     let any_built = TITLES.iter().any(|t| p.built(t));
@@ -229,6 +301,19 @@ pub fn install(app: &AppWindow, root: PathBuf) {
         app.set_build_status(text.into());
     });
 
+    let (weak, r) = (app.as_weak(), root.clone());
+    app.on_show_achievements(move |which| {
+        if let Some(app) = weak.upgrade() {
+            show_achievements(&app, &r, which as usize);
+        }
+    });
+    let weak = app.as_weak();
+    app.on_close_achievements(move || {
+        if let Some(app) = weak.upgrade() {
+            app.set_ach_open(false);
+        }
+    });
+
     let weak = app.as_weak();
     app.on_refresh_build(move || {
         if let Some(app) = weak.upgrade() {
@@ -255,9 +340,12 @@ pub fn launch(root: &Path, title: &'static Title) -> std::io::Result<String> {
         return Err(std::io::Error::other(format!("{} is not built yet", title.name)));
     }
     let profile = setup::active_profile(root);
-    let dir = setup::profile_dir(root, &profile);
-    let files = crate::mods::assemble(&dir.join("active-mods"), &pipeline::built_mods(&p), root, &dir)?;
-    let mods = crate::mods::active(&dir, root);
+    // The title's own mods: its library (<data>/games/<title>/mods) and the profile's list for it.
+    let dir = setup::profile_dir(root, &profile).join(title.id);
+    std::fs::create_dir_all(&dir)?;
+    let scope = crate::tools_ui::mods_scope(root, title);
+    let files = crate::mods::assemble(&dir.join("active-mods"), &pipeline::built_mods(&p), &scope, &dir)?;
+    let mods = crate::mods::active(&dir, &scope);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let log = root.join("logs").join(format!("{}-{stamp}.log", title.id));
     pipeline::launch(&p, title, &setup::game_args(root, &profile, title.id), &log)?;

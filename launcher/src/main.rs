@@ -2,7 +2,9 @@
 //! Pocketbike Racer and Sneak King (CLAUDE.md §11; docs/phase7-launcher-review.md).
 //!
 //! Command line (for tests and screenshots):
-//!   --step N          open on page N (1 the Combo Tray, 2 hardware, 3 Add Discs, 4 Now Serving, 5 tools)
+//!   --step N          open on page N (1 the Combo Tray, 2 hardware, 3 Add Discs, 4 Now Serving,
+//!                     5 Have It Your Way, 6 Mods & Tools)
+//!   --achievements N  open game N's achievement list (0 Big Bumpin', 1 Pocketbike Racer, 2 Sneak King)
 //!   --about           open with the About screen showing
 //!   --high-contrast   start in High Contrast
 //!   --verify-path P   pick the copy at P in step 2 and check it at start
@@ -14,6 +16,7 @@
 //!   --choose install|portable|later   press that choice at start (tests)
 //!   --start-build MS  press Build All Owned MS milliseconds after start (tests)
 //!   --steam-vdf FILE  Add to Steam writes FILE in place of Steam's own lists (tests)
+//!   --add-to-steam MS  press Add to Steam MS milliseconds after start (with --steam-vdf; tests)
 //!   --launch [--game ID]  start a title (bigbumpin, pocketbikeracer, sneakking; else the first
 //!                     one built) with the active profile and exit (the Steam shortcut)
 //!   --uninstall MS [--remove-profiles]  press Uninstall twice MS milliseconds after start (tests)
@@ -24,9 +27,11 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod achievements;
 mod diag;
 mod evidence;
 mod manifest;
+mod settings;
 mod setup;
 mod setup_ui;
 mod pipeline;
@@ -134,7 +139,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.set_grain(grain_tile());
     apply_diagnostic(&app);
     if let Some(step) = arg_value("--step").and_then(|s| s.parse::<i32>().ok()) {
-        app.set_step((step - 1).clamp(0, 4));
+        app.set_step((step - 1).clamp(0, 5));
     }
     app.set_about_open(args.iter().any(|a| a == "--about"));
     app.global::<Theme>().set_high_contrast(args.iter().any(|a| a == "--high-contrast"));
@@ -167,6 +172,22 @@ fn main() -> Result<(), slint::PlatformError> {
             shortcut_dirs,
         },
     );
+    // The look: launcher.ini ReducedMotion / HighContrast / LightTray (--high-contrast forces it on).
+    let theme = app.global::<Theme>();
+    let ini_on = |key: &str| setup::read_setting(&layout.root, key).is_some_and(|v| v.eq_ignore_ascii_case("on"));
+    theme.set_reduced_motion(ini_on("ReducedMotion"));
+    theme.set_light(ini_on("LightTray"));
+    if ini_on("HighContrast") {
+        theme.set_high_contrast(true);
+    }
+    let root = layout.root.clone();
+    app.on_look_changed(move |key, on| {
+        let _ = setup::write_setting(&root, &key, if on { "on" } else { "off" });
+    });
+    // --achievements N: open game N's achievement list (window snapshots).
+    if let Some(n) = arg_value("--achievements").and_then(|s| s.parse::<i32>().ok()) {
+        app.invoke_show_achievements(n);
+    }
     // UI sounds: on unless launcher.ini says UiSounds = off.
     let sounds_on = setup::read_setting(&layout.root, "UiSounds").is_none_or(|v| !v.eq_ignore_ascii_case("off"));
     sounds::set_enabled(sounds_on);
@@ -268,6 +289,16 @@ fn main() -> Result<(), slint::PlatformError> {
         check_timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
             if let Some(app) = weak.upgrade() {
                 app.invoke_check_updates();
+            }
+        });
+    }
+    let steam_timer = Timer::default();
+    if let Some(ms) = arg_value("--add-to-steam").and_then(|v| v.parse::<u64>().ok()) {
+        let weak = app.as_weak();
+        steam_timer.start(TimerMode::SingleShot, Duration::from_millis(ms), move || {
+            if let Some(app) = weak.upgrade() {
+                app.invoke_add_to_steam();
+                eprintln!("add to steam: {}", app.get_tools_status());
             }
         });
     }

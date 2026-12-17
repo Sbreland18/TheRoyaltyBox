@@ -1,7 +1,7 @@
-//! Subtle industrial UI sounds (CLAUDE.md §5.6: "subtle muteable industrial UI clicks").
+//! Subtle muteable UI sounds (CLAUDE.md §11: "arcade/diner chime UI sounds").
 //!
-//! The sounds are synthesised here at start (no audio files): a short relay click for presses
-//! and a low case-file-drawer thud when the page changes. They play through the Windows
+//! The sounds are synthesised here at start (no audio files): a short soft click for presses
+//! and a diner counter-bell "ding" when the page changes. They play through the Windows
 //! PlaySound API from memory. "UI sounds" in the sidebar turns them off (launcher.ini
 //! `UiSounds = off`). Elsewhere than Windows they are silent for now.
 
@@ -69,23 +69,18 @@ pub fn click_samples() -> Vec<f32> {
         .collect()
 }
 
-/// A case-file drawer thud: a falling 90 to 55 Hz body and a short metallic rattle.
+/// A diner counter-bell "ding" for a page change: a struck bell at E6 (1319 Hz) with the
+/// inharmonic partials of a small bell (2.0x, 2.76x, 5.4x), the higher ones dying faster.
 pub fn page_samples() -> Vec<f32> {
-    let n = (RATE as f32 * 0.16) as usize;
-    let mut noise = Noise(0x0BAD_F00D);
-    let mut phase = 0.0f32;
-    let mut lp = 0.0f32;
+    let n = (RATE as f32 * 0.32) as usize;
+    let end = n as f32 / RATE as f32;
+    let partials = [(1.0f32, 0.13f32, 0.11f32), (2.0, 0.05, 0.06), (2.76, 0.05, 0.035), (5.4, 0.025, 0.015)];
     (0..n)
         .map(|i| {
             let t = i as f32 / RATE as f32;
-            let freq = 55.0 + 35.0 * (-t / 0.03).exp();
-            phase += 2.0 * std::f32::consts::PI * freq / RATE as f32;
-            let body = phase.sin() * (-t / 0.05).exp() * 0.32;
-            lp += (noise.next() - lp) * 0.35; // softened noise
-            let rattle = lp * (-(t - 0.012).max(0.0) / 0.02).exp() * if t > 0.012 { 0.10 } else { 0.0 };
-            // Short fades in and out avoid pops at the ends.
-            let end = n as f32 / RATE as f32;
-            (body + rattle) * (t / 0.002).min(1.0) * ((end - t) / 0.03).min(1.0)
+            let bell: f32 = partials.iter().map(|&(ratio, amp, decay)| (2.0 * std::f32::consts::PI * 1319.0 * ratio * t).sin() * amp * (-t / decay).exp()).sum();
+            // A short fade in (no click from the strike) and out (no pop at the end).
+            bell * (t / 0.0015).min(1.0) * ((end - t) / 0.05).min(1.0)
         })
         .collect()
 }
@@ -152,7 +147,7 @@ mod tests {
 
     #[test]
     fn sounds_are_short_quiet_wavs() {
-        for (samples, max_ms) in [(click_samples(), 40), (page_samples(), 170)] {
+        for (samples, max_ms) in [(click_samples(), 40), (page_samples(), 330)] {
             assert!(samples.len() as u32 <= RATE * max_ms / 1000);
             let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             assert!(peak > 0.05 && peak < 0.5, "subtle, not silent: peak {peak}");

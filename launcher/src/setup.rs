@@ -310,9 +310,28 @@ pub fn active_profile(root: &Path) -> String {
     }
 }
 
-/// A game's command-line arguments for a profile: the title's own config and save folders
-/// (`<profile>/<title>/config`, `.../saves`), so the three games never share them, and the
-/// profile's active mods.
+/// Writes a game's procedural emblem (tools/icon) to `<data>/icons/` for its Steam entry and
+/// returns the file (an .ico on Windows, a .png elsewhere, as Steam shows them).
+pub fn write_game_icon(root: &Path, t: &crate::manifest::Title) -> io::Result<PathBuf> {
+    let (bytes, ext): (&[u8], &str) = match (t.id, cfg!(windows)) {
+        ("bigbumpin", true) => (include_bytes!("../../tools/icon/bigbumpin.ico"), "ico"),
+        ("pocketbikeracer", true) => (include_bytes!("../../tools/icon/pocketbikeracer.ico"), "ico"),
+        ("sneakking", true) => (include_bytes!("../../tools/icon/sneakking.ico"), "ico"),
+        ("bigbumpin", false) => (include_bytes!("../../tools/icon/bigbumpin-256.png"), "png"),
+        ("pocketbikeracer", false) => (include_bytes!("../../tools/icon/pocketbikeracer-256.png"), "png"),
+        ("sneakking", false) => (include_bytes!("../../tools/icon/sneakking-256.png"), "png"),
+        _ => return Err(io::Error::other("no emblem for this title")),
+    };
+    let dir = root.join("icons");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.{ext}", t.id));
+    fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+/// A game's command-line arguments for a profile: the title's own config, save and active-mods
+/// folders (`<profile>/<title>/config`, `.../saves`, `.../active-mods`), so the three games
+/// never share them.
 pub fn game_args(root: &Path, profile: &str, title: &str) -> Vec<String> {
     let dir = profile_dir(root, profile);
     vec![
@@ -321,7 +340,7 @@ pub fn game_args(root: &Path, profile: &str, title: &str) -> Vec<String> {
         "--save-dir".into(),
         dir.join(title).join("saves").display().to_string(),
         "--mods-dir".into(),
-        dir.join("active-mods").display().to_string(),
+        dir.join(title).join("active-mods").display().to_string(),
     ]
 }
 
@@ -571,7 +590,7 @@ mod tests {
         assert_eq!(a.len(), 6);
         assert!(a.iter().zip(&b).filter(|(x, y)| x != y).count() == 3, "config, saves and mods all differ");
         let c = game_args(&root, DEFAULT_PROFILE, "bigbumpin");
-        assert!(a.iter().zip(&c).filter(|(x, y)| x != y).count() == 2, "each title has its own config and saves");
+        assert!(a.iter().zip(&c).filter(|(x, y)| x != y).count() == 3, "each title has its own config, saves and mods");
         fs::write(profile_dir(&root, "Second run").join("saves").join("slot1"), b"x").unwrap();
         let trashed = delete_profile(&root, "Second run").unwrap();
         assert!(trashed.join("saves").join("slot1").is_file(), "deleted profiles are kept in trash");

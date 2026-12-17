@@ -1,9 +1,11 @@
-//! The Case Tools page: upscaler modules, the DLSS 5 slot, the mod list (with files dropped
-//! on the window), Add to Steam and Save All Logs.
+//! The Mods & Tools page: upscaler modules, the DLSS 5 slot, each game's mod list (with
+//! files dropped on the window, drag-to-reorder load order), Add to Steam (the launcher and/or
+//! one entry per built game) and Save All Logs; and the Have It Your Way settings page.
 
 use crate::modules::{self, MODULES};
 use crate::updates::{self, Channel};
-use crate::{AppWindow, ModRow, ModuleRow, diag, logs, mods, setup, steam, step3};
+use crate::manifest::{TITLES, Title};
+use crate::{AppWindow, ModRow, ModuleRow, SettingRow, SteamChoice, diag, logs, mods, settings, setup, steam, step3};
 use std::cell::RefCell;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::path::{Path, PathBuf};
@@ -74,19 +76,111 @@ pub fn apply_saved_modules(root: &Path) {
     }
 }
 
+/// A game's mod scope: its library is `<data>/games/<title>/mods` (mods::library), so a mod
+/// for one game never reaches another.
+pub fn mods_scope(root: &Path, t: &Title) -> PathBuf {
+    root.join("games").join(t.id)
+}
+
+/// The active profile's folder for a title, where its mods.txt is kept.
+fn title_profile(root: &Path, t: &Title) -> PathBuf {
+    setup::profile_dir(root, &setup::active_profile(root)).join(t.id)
+}
+
+fn mods_title(app: &AppWindow) -> &'static Title {
+    &TITLES[(app.get_mods_game().clamp(0, 2)) as usize]
+}
+
 /// The mod rows: active mods in load order, then the rest by name.
-fn mod_order(root: &Path) -> Vec<(String, bool)> {
-    let profile = setup::profile_dir(root, &setup::active_profile(root));
-    let active = mods::active(&profile, root);
+fn mod_order(root: &Path, t: &Title) -> Vec<(String, bool)> {
+    let active = mods::active(&title_profile(root, t), &mods_scope(root, t));
     let mut rows: Vec<(String, bool)> = active.iter().map(|n| (n.clone(), true)).collect();
-    rows.extend(mods::list_library(root).into_iter().filter(|n| !active.contains(n)).map(|n| (n, false)));
+    rows.extend(mods::list_library(&mods_scope(root, t)).into_iter().filter(|n| !active.contains(n)).map(|n| (n, false)));
     rows
 }
 
-fn save_order(root: &Path, rows: &[(String, bool)]) -> std::io::Result<()> {
-    let profile = setup::profile_dir(root, &setup::active_profile(root));
+fn save_order(root: &Path, t: &Title, rows: &[(String, bool)]) -> std::io::Result<()> {
     let names: Vec<String> = rows.iter().filter(|r| r.1).map(|r| r.0.clone()).collect();
-    mods::save_active(&profile, &names)
+    let dir = title_profile(root, t);
+    std::fs::create_dir_all(&dir)?;
+    mods::save_active(&dir, &names)
+}
+
+/// Moves row `i` by `delta` places among the active mods (the load order).
+pub fn reorder(rows: &mut Vec<(String, bool)>, i: usize, delta: i32) {
+    let active = rows.iter().filter(|r| r.1).count();
+    if i >= active || delta == 0 {
+        return;
+    }
+    let j = (i as i64 + delta as i64).clamp(0, active as i64 - 1) as usize;
+    let row = rows.remove(i);
+    rows.insert(j, row);
+}
+
+/// The config folder of a title in the active profile (the game's --config-dir).
+fn config_dir(root: &Path, t: &Title) -> PathBuf {
+    title_profile(root, t).join("config")
+}
+
+fn settings_title(app: &AppWindow) -> &'static Title {
+    &TITLES[(app.get_settings_game().clamp(0, 2)) as usize]
+}
+
+fn refresh_settings(app: &AppWindow, root: &Path) {
+    let config = config_dir(root, settings_title(app));
+    let rows: Vec<SettingRow> = settings::SETTINGS
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let value = settings::read(&config, s);
+            let options: Vec<slint::SharedString> = s.options.iter().map(|o| (*o).into()).collect();
+            let index = s.options.iter().position(|o| o.eq_ignore_ascii_case(&value));
+            // A value of the file's own that the list lacks is shown as it is.
+            let (options, index) = match index {
+                Some(n) => (options, n as i32),
+                None => {
+                    let mut o = options;
+                    o.push(value.into());
+                    let n = o.len() as i32 - 1;
+                    (o, n)
+                }
+            };
+            SettingRow {
+                group: s.group.into(),
+                first: i == 0 || settings::SETTINGS[i - 1].group != s.group,
+                label: s.label.into(),
+                options: ModelRc::new(VecModel::from(options)),
+                index,
+            }
+        })
+        .collect();
+    app.set_setting_rows(ModelRc::new(VecModel::from(rows)));
+    app.set_sync_settings(setup::read_setting(root, "SyncSettings").is_some_and(|v| v.eq_ignore_ascii_case("on")));
+}
+
+/// The titles a settings change goes to: every built one when synced (and the shown one).
+fn settings_targets(app: &AppWindow, root: &Path) -> Vec<&'static Title> {
+    let shown = settings_title(app);
+    if !app.get_sync_settings() {
+        return vec![shown];
+    }
+    let p = step3::paths(root);
+    TITLES.iter().filter(|t| t.id == shown.id || p.built(t)).collect()
+}
+
+/// Steam's entries: the launcher, then each game (only built ones can be added).
+fn refresh_steam(app: &AppWindow, root: &Path) {
+    let p = step3::paths(root);
+    let mut choices = vec![SteamChoice { label: "BK Trilogy launcher".into(), on: setting_on(root, "Steam.launcher"), enabled: true }];
+    for t in &TITLES {
+        let built = p.built(t);
+        choices.push(SteamChoice {
+            label: if built { t.name.into() } else { format!("{} (not built)", t.name).into() },
+            on: built && setup::read_setting(root, &format!("Steam.{}", t.id)).is_some_and(|v| v.eq_ignore_ascii_case("on")),
+            enabled: built,
+        });
+    }
+    app.set_steam_choices(ModelRc::new(VecModel::from(choices)));
 }
 
 pub fn refresh(app: &AppWindow, root: &Path) {
@@ -101,21 +195,25 @@ pub fn refresh(app: &AppWindow, root: &Path) {
     app.set_dlss5_text(
         if n == 0 { "empty (your own authorised NVIDIA files only)".into() } else { format!("{n} files of yours").into() },
     );
-    let rows: Vec<ModRow> = mod_order(root).into_iter().map(|(name, active)| ModRow { name: name.into(), active }).collect();
+    let t = mods_title(app);
+    let rows: Vec<ModRow> = mod_order(root, t).into_iter().map(|(name, active)| ModRow { name: name.into(), active }).collect();
     app.set_mod_rows(ModelRc::new(VecModel::from(rows)));
+    refresh_settings(app, root);
+    refresh_steam(app, root);
 }
 
 fn add_mod(app: &AppWindow, root: &Path, path: &Path) {
-    match mods::add(root, path) {
+    let t = mods_title(app);
+    match mods::add(&mods_scope(root, t), path) {
         Ok(name) => {
             // A new mod starts active, last in the order.
-            let mut rows = mod_order(root);
+            let mut rows = mod_order(root, t);
             if let Some(r) = rows.iter_mut().find(|r| r.0 == name) {
                 r.1 = true;
             }
             rows.sort_by_key(|r| !r.1);
-            let _ = save_order(root, &rows);
-            app.set_tools_status(format!("added mod \"{name}\"").into());
+            let _ = save_order(root, t, &rows);
+            app.set_tools_status(format!("added mod \"{name}\" to {}", t.name).into());
         }
         Err(e) => app.set_tools_status(format!("{}: {e}", path.display()).into()),
     }
@@ -133,7 +231,10 @@ fn diagnostic_text(root: &Path) -> String {
     for m in &MODULES {
         text.push_str(&format!("Module {}: {}\n", m.id, if modules::present(&game, m) { "on" } else { "off" }));
     }
-    text.push_str(&format!("DLSS 5 slot files: {}\nMods (load order): {:?}\n", modules::dlss5_count(&game), mod_order(root)));
+    text.push_str(&format!("DLSS 5 slot files: {}\n", modules::dlss5_count(&game)));
+    for t in &TITLES {
+        text.push_str(&format!("Mods of {} (load order): {:?}\n", t.id, mod_order(root, t)));
+    }
     text
 }
 
@@ -282,43 +383,110 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
     });
 
     let (weak, r) = (app.as_weak(), root.clone());
+    app.on_mods_game_changed(move |_| {
+        if let Some(app) = weak.upgrade() {
+            refresh(&app, &r);
+        }
+    });
+
+    let (weak, r) = (app.as_weak(), root.clone());
     app.on_mod_toggle(move |i, on| {
         let Some(app) = weak.upgrade() else { return };
-        let mut rows = mod_order(&r);
+        let t = mods_title(&app);
+        let mut rows = mod_order(&r, t);
         if let Some(row) = rows.get_mut(i as usize) {
             row.1 = on;
         }
         // Active ones keep their order; a newly active one goes last among them.
         rows.sort_by_key(|row| !row.1);
-        let _ = save_order(&r, &rows);
+        let _ = save_order(&r, t, &rows);
         refresh(&app, &r);
     });
 
+    // The arrows move one place; dragging a row's handle moves it as far as it was dragged.
     let (weak, r) = (app.as_weak(), root.clone());
     app.on_mod_move(move |i, delta| {
         let Some(app) = weak.upgrade() else { return };
-        let mut rows = mod_order(&r);
-        let (i, j) = (i as usize, (i + delta) as usize);
-        if j < rows.len() && rows[i].1 && rows[j].1 {
-            rows.swap(i, j);
-            let _ = save_order(&r, &rows);
-        }
+        let t = mods_title(&app);
+        let mut rows = mod_order(&r, t);
+        reorder(&mut rows, i as usize, delta);
+        let _ = save_order(&r, t, &rows);
         refresh(&app, &r);
     });
 
     let (weak, r) = (app.as_weak(), root.clone());
     app.on_mod_remove(move |i| {
         let Some(app) = weak.upgrade() else { return };
-        let rows = mod_order(&r);
+        let t = mods_title(&app);
+        let rows = mod_order(&r, t);
         if let Some(name) = rows.get(i as usize).map(|row| row.0.clone()) {
-            app.set_tools_status(match mods::remove(&r, &name) {
+            app.set_tools_status(match mods::remove(&mods_scope(&r, t), &name) {
                 Ok(()) => format!("\"{name}\" moved to the trash folder").into(),
                 Err(e) => format!("{e}").into(),
             });
             let rest: Vec<(String, bool)> = rows.into_iter().filter(|row| row.0 != name).collect();
-            let _ = save_order(&r, &rest);
+            let _ = save_order(&r, t, &rest);
         }
         refresh(&app, &r);
+    });
+
+    let (weak, r) = (app.as_weak(), root.clone());
+    app.on_settings_game_changed(move |_| {
+        if let Some(app) = weak.upgrade() {
+            refresh_settings(&app, &r);
+        }
+    });
+
+    let (weak, r) = (app.as_weak(), root.clone());
+    app.on_set_setting(move |i, value| {
+        let Some(app) = weak.upgrade() else { return };
+        let Some(s) = settings::SETTINGS.get(i as usize) else { return };
+        let targets = settings_targets(&app, &r);
+        let mut done = Vec::new();
+        for t in &targets {
+            match settings::write(&config_dir(&r, t), s, &value) {
+                Ok(()) => done.push(t.name),
+                Err(e) => app.set_settings_status(format!("{}: {e}", t.name).into()),
+            }
+        }
+        if done.len() == targets.len() {
+            app.set_settings_status(format!("{} = {value} for {}; applied at the next start", s.key, done.join(", ")).into());
+        }
+        refresh_settings(&app, &r);
+    });
+
+    let (weak, r) = (app.as_weak(), root.clone());
+    app.on_sync_changed(move |on| {
+        let Some(app) = weak.upgrade() else { return };
+        let _ = setup::write_setting(&r, "SyncSettings", if on { "on" } else { "off" });
+        if on {
+            // The shown game's choices become every built game's.
+            let shown = settings_title(&app);
+            let from = config_dir(&r, shown);
+            let mut to = Vec::new();
+            for t in settings_targets(&app, &r).into_iter().filter(|t| t.id != shown.id) {
+                if settings::copy_all(&from, &config_dir(&r, t)).is_ok() {
+                    to.push(t.name);
+                }
+            }
+            app.set_settings_status(
+                if to.is_empty() { "Synced: no other game is built yet; each one built later gets these when you change one.".to_string() } else { format!("Synced: {}'s settings copied to {}", shown.name, to.join(", ")) }
+                    .into(),
+            );
+        } else {
+            app.set_settings_status("Each game keeps its own settings again".into());
+        }
+        refresh_settings(&app, &r);
+    });
+
+    let (weak, r) = (app.as_weak(), root.clone());
+    app.on_steam_toggle(move |i, on| {
+        let Some(app) = weak.upgrade() else { return };
+        let key = if i == 0 { "Steam.launcher".to_string() } else { TITLES.get(i as usize - 1).map_or(String::new(), |t| format!("Steam.{}", t.id)) };
+        if !key.is_empty() {
+            let _ = setup::write_setting(&r, &key, if on { "on" } else { "off" });
+        }
+        refresh_steam(&app, &r);
     });
 
     let (weak, r) = (app.as_weak(), root.clone());
@@ -370,9 +538,25 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
             }
         };
         let launcher = crate::setup::launcher_exe();
+        // The chosen entries: the launcher and/or each built game with its emblem.
+        let p = step3::paths(&r);
+        let mut entries = Vec::new();
+        if setting_on(&r, "Steam.launcher") {
+            entries.push(steam::launcher_entry(&launcher));
+        }
+        for t in TITLES.iter().filter(|t| p.built(t) && setup::read_setting(&r, &format!("Steam.{}", t.id)).is_some_and(|v| v.eq_ignore_ascii_case("on"))) {
+            match setup::write_game_icon(&r, t) {
+                Ok(icon) => entries.push(steam::game_entry(t, &icon)),
+                Err(e) => return app.set_tools_status(format!("{}: icon: {e}", t.name).into()),
+            }
+        }
+        if entries.is_empty() {
+            return app.set_tools_status("Tick the launcher or a built game first".into());
+        }
+        let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
         let mut done = Vec::new();
         for vdf in &files {
-            match steam::add_to(vdf, &launcher, &launcher) {
+            match steam::add_to(vdf, &launcher, &entries) {
                 Ok(backup) => done.push(match backup {
                     Some(b) => format!("{} (old list kept as {})", vdf.display(), b.file_name().unwrap_or_default().to_string_lossy()),
                     None => vdf.display().to_string(),
@@ -380,8 +564,7 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
                 Err(e) => done.push(format!("{}: {e}", vdf.display())),
             }
         }
-        let _ = r;
-        app.set_tools_status(format!("Added \"{}\" to Steam: {}", steam::APP_NAME, done.join("; ")).into());
+        app.set_tools_status(format!("Added {} to Steam: {}", names.join(", "), done.join("; ")).into());
     });
 
     let (weak, r) = (app.as_weak(), root.clone());
@@ -394,4 +577,25 @@ pub fn install(app: &AppWindow, root: PathBuf, options: Options) {
             Err(e) => format!("Save All Logs: {e}").into(),
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_order_drags_within_the_active_mods() {
+        let rows = |v: &[(&str, bool)]| v.iter().map(|(n, a)| (n.to_string(), *a)).collect::<Vec<_>>();
+        let mut r = rows(&[("a", true), ("b", true), ("c", true), ("off", false)]);
+        reorder(&mut r, 0, 2);
+        assert_eq!(r, rows(&[("b", true), ("c", true), ("a", true), ("off", false)]));
+        // Dragged past the end of the active ones: it stops last among them.
+        reorder(&mut r, 0, 9);
+        assert_eq!(r, rows(&[("c", true), ("a", true), ("b", true), ("off", false)]));
+        reorder(&mut r, 2, -5);
+        assert_eq!(r, rows(&[("b", true), ("c", true), ("a", true), ("off", false)]));
+        // An inactive one has no place in the order.
+        reorder(&mut r, 3, -1);
+        assert_eq!(r[3].0, "off");
+    }
 }

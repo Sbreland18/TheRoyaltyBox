@@ -97,10 +97,46 @@ place:
 * **Renamed:** the Steam entry, shortcuts, logs zip, update remote, web page and AppImage entry
   are now BK Trilogy's.
 
-Still to do:
+Round 63 finished these (below).
 
-* the Royal Gamerscore bar;
-* per-game Settings sync;
-* per-game mod tabs;
-* individual Steam entries per game;
-* the UI sounds' diner chimes.
+## Round 63: Gamerscore, Have It Your Way, per-game mods, Steam entries
+
+* **Royal Gamerscore** (`achievements.rs`, `step3.rs`):
+  * For each built title, the launcher reads the achievement list from the XDBF resource of
+    its unpacked default.xex (uncompressed or basic-compressed). It reads the active
+    profile's unlocks from `<profile>/<title>/saves/profile/<TITLEID>/achievements.json`.
+  * Each title has 12 achievements and 200 G, checked on the owner's three xex files.
+  * The bar on the Combo Tray adds up the built games: G earned, achievements earned, games
+    built.
+  * Each card shows its own count. A click opens that game's list: name, description, G, and
+    the date of each one earned.
+* **Have It Your Way** (`settings.rs`, page 5):
+  * A sub-tab per game, covering Preset, Rendering tier, Display, Ray & Path Tracing,
+    Upscalers and Audio.
+  * Values are written to the game's own `graphics.ini` / `audio.ini` in the active profile.
+    The line is replaced in place, or added at the end; comments and other keys are kept.
+  * "Sync Graphics & Display Across Trilogy" (launcher.ini `SyncSettings`): when turned on,
+    it copies the shown game's choices to every built game. While it is on, every change goes
+    to all of them.
+* **Mods & Tools** (page 6):
+  * Mod sub-tabs for bigbumpin / pocketbikeracer / sneakking. Each game has its own library,
+    `<data>/games/<title>/mods`, and its own load order, `<profile>/<title>/mods.txt`.
+  * At launch, each game's `active-mods` is assembled under `<profile>/<title>/`.
+  * Files dropped on the window go to the shown game.
+  * Drag a row's ≡ handle to set the load order, or use the arrows; the first mod wins.
+  * The upscaler modules sit on one row.
+* **Add to Steam:**
+  * Tick the launcher entry and/or each built game, kept as launcher.ini `Steam.launcher` /
+    `Steam.<title>`.
+  * A game's entry is "<Name> (BK Trilogy)". It runs the launcher with
+    `--launch --game <title>`, and uses the game's own emblem, written to `<data>/icons/`.
+  * Each entry gets its own app id. An entry of the same name is replaced, not duplicated.
+  * Tested only on a scratch `shortcuts.vdf` (`--steam-vdf`, `--add-to-steam MS`). The second
+    run replaced the entries, and kept the old list as a backup.
+* **Look and sound:**
+  * Reduced Motion, High Contrast and Light Diner Tray are now kept in launcher.ini.
+  * Page changes ring a synthesised diner counter-bell; presses make a soft click. Both mute
+    with "UI sounds".
+  * The About screen keeps the fan-made disclaimer and AboutSlint.
+* **Not moved:** an older data folder's shared `<data>/mods` library is not moved into the
+  per-game libraries. Add those mods again on the game they are for.
