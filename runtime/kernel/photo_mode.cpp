@@ -36,6 +36,7 @@ namespace
     float g_player_eye[3] = {}; // the frozen player view the free camera started from
     float g_player_q[4] = {0, 0, 0, 1};
     float g_eye[3] = {};
+    float g_frame_eye[3] = {}; // the title's own eye for this frame's main view
     float g_yaw = 0, g_pitch = 0, g_roll = 0; // radians
     float g_start_yaw = 0, g_start_pitch = 0, g_start_roll = 0;
     float g_fov_scale = 1;
@@ -264,22 +265,62 @@ namespace Port::Photo
             if (!main)
                 return false;
             Start(eye, q);
+            for (int i = 0; i < 3; i++)
+                g_frame_eye[i] = eye[i];
             g_state = State::On;
         }
         if (g_state != State::On)
             return false;
-        // The player's frozen view (the main view and the passes that share its eye).
-        float d = 0;
-        for (int i = 0; i < 3; i++)
-            d = std::max(d, std::fabs(eye[i] - g_player_eye[i]));
-        if (d > kMatch)
-            return false;
+        // The frame's main view is always the free camera's (a title may still move its own
+        // camera a little while frozen); the passes that share its eye follow it.
+        if (main)
+            for (int i = 0; i < 3; i++)
+                g_frame_eye[i] = eye[i];
+        else
+        {
+            float d = 0;
+            for (int i = 0; i < 3; i++)
+                d = std::max(d, std::fabs(eye[i] - g_frame_eye[i]));
+            if (d > kMatch)
+                return false;
+        }
         float right[3], up[3], forward[3];
         Axes(g_yaw, g_pitch, g_roll, right, up, forward);
         ToQuaternion(right, up, forward, q);
         for (int i = 0; i < 3; i++)
             eye[i] = g_eye[i];
         *fov_scale = g_fov_scale;
+        return true;
+    }
+
+    bool ResolveRowView(bool main, float view[16], float* fov_scale)
+    {
+        g_camera_hooked.store(true, std::memory_order_relaxed);
+        if (!Active())
+            return false;
+        float right[3], up[3], forward[3], eye[3], q[4];
+        for (int k = 0; k < 3; k++)
+        {
+            right[k] = view[k * 4 + 0];
+            up[k] = view[k * 4 + 1];
+            forward[k] = view[k * 4 + 2];
+        }
+        // eye * R + t = 0: eye = -t * R^T.
+        for (int j = 0; j < 3; j++)
+            eye[j] = -(view[12] * view[j * 4 + 0] + view[13] * view[j * 4 + 1] + view[14] * view[j * 4 + 2]);
+        ToQuaternion(right, up, forward, q);
+        if (!ResolveCamera(main, eye, q, fov_scale))
+            return false;
+        FromQuaternion(q, right, up, forward);
+        const float* axes[3] = {right, up, forward};
+        for (int c = 0; c < 3; c++)
+        {
+            for (int k = 0; k < 3; k++)
+                view[k * 4 + c] = axes[c][k];
+            view[12 + c] = -(eye[0] * axes[c][0] + eye[1] * axes[c][1] + eye[2] * axes[c][2]);
+        }
+        view[3] = view[7] = view[11] = 0.0f;
+        view[15] = 1.0f;
         return true;
     }
 

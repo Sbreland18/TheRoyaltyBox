@@ -2,9 +2,12 @@
 #include "frame_pacing.h"
 
 #include "game_pause.h"
+#include "guest_memory.h"
 #include "log.h"
+#include "photo_mode.h"
 #include "port_config.h"
 
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <thread>
@@ -86,5 +89,42 @@ namespace BKPatches::FramePacing
             g_next += period;
         }
         WaitUntil(deadline);
+    }
+
+    FrameTotals ReadTotals(const FrameSteps& title)
+    {
+        return {{GuestMemory::Read32(title.totals[0]), GuestMemory::Read32(title.totals[1])}};
+    }
+
+    void FreezeSteps(const FrameSteps& title, const FrameTotals& before)
+    {
+        if (!Port::Photo::Active())
+            return;
+        static std::atomic<int> gate{-1}; // one title per process
+        int open = gate.load(std::memory_order_acquire);
+        if (open < 0)
+        {
+            open = 1;
+            for (const uint32_t word : title.stores)
+            {
+                bool found = false;
+                for (uint32_t at = title.code_begin; at < title.code_end && !found; at += 4)
+                    found = GuestMemory::Read32(at) == word;
+                if (!found)
+                {
+                    LOG_PATCH(WARN, "Photo Mode (%s): the frame clock's store %08X is not in its code; frames keep their step",
+                              title.name, word);
+                    open = 0;
+                    break;
+                }
+            }
+            gate.store(open, std::memory_order_release);
+        }
+        if (open == 0)
+            return;
+        for (const uint32_t at : title.steps)
+            GuestMemory::Write32(at, 0);
+        GuestMemory::Write32(title.totals[0], before.words[0]);
+        GuestMemory::Write32(title.totals[1], before.words[1]);
     }
 }

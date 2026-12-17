@@ -1343,6 +1343,10 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
             m_overlay_this_frame = true; // EndFrame: m_overlay_in_tiles once seen 30 frames running
             if (desc.write_mask != 0 && Port::Config::Get().MasksWanted())
                 m_masks.NoteTileHud(*m_rt, scissor);
+            // Photo Mode with the HUD hidden: this draw is the band's first HUD draw (the check
+            // above ran before it started the overlay): Sneak King's "Missions" line.
+            if (desc.write_mask != 0 && Port::Photo::HideHud())
+                return;
         }
     }
     // A tile counts towards the scene (NoteSceneColourResolve) and its depth is the scene's only

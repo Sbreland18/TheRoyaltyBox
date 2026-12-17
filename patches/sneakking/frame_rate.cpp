@@ -41,6 +41,7 @@
 //
 // Hash gate: the instruction words above are compared first; on any difference neither hook
 // changes anything (the frame pacing still runs) and a LOG_PATCH warning is written.
+#include "../blitzware_common/engine_scene_camera.h"
 #include "../blitzware_common/frame_pacing.h"
 #include "log.h"
 
@@ -100,6 +101,19 @@ namespace
         return true;
     }
 
+    // Photo Mode (frame_pacing.h): the clock's stores of the frame's steps and running totals,
+    // all at lis r11,-32154 (0x82660000) + offset:
+    //   stfs f11,30544(r11)  D16B7750   1 / the measured frame rate
+    //   stfs f0,30628(r11)   D00B77A4   the frame's step (the rate held at its minimum)
+    //   stfs f12,30608(r11)  D18B7790   the step, scaled
+    //   stfs f13,30624(r11)  D1AB77A0   the measured step, scaled
+    //   stfs f13,30636(r11)  D1AB77AC   the scaled steps' total
+    //   stfs f0,30612(r11)   D00B7794   the steps' total
+    constexpr P::FrameSteps kFrameSteps{"Sneak King", 0x82421CA0, 0x82421F00,
+                                        {0x82667750, 0x826677A4, 0x82667790, 0x826677A0},
+                                        {0x826677AC, 0x82667794},
+                                        {0xD16B7750, 0xD00B77A4, 0xD18B7790, 0xD1AB77A0, 0xD1AB77AC, 0xD00B7794}};
+
     // UnlockFrameRate on and the code is this title's: lift both limits.
     bool Unlock(const uint8_t* base)
     {
@@ -120,21 +134,20 @@ namespace
 
 PPC_FUNC(sub_82421CA0)
 {
-    if (!Unlock(base))
-    {
-        __imp__sub_82421CA0(ctx, base);
-        return;
-    }
-    const uint32_t clock = Load32(base, kClockPointer);
+    BKPatches::EngineSceneCamera::RestoreView();
+    const P::FrameTotals totals = P::ReadTotals(kFrameSteps);
+    const uint32_t clock = Unlock(base) ? Load32(base, kClockPointer) : 0;
     if (clock == 0)
     {
         __imp__sub_82421CA0(ctx, base);
+        P::FreezeSteps(kFrameSteps, totals);
         return;
     }
     const uint32_t flag = Load32(base, clock + kLimiterFlag);
     Store32(base, clock + kLimiterFlag, 0);
     __imp__sub_82421CA0(ctx, base);
     Store32(base, clock + kLimiterFlag, flag);
+    P::FreezeSteps(kFrameSteps, totals);
 }
 
 PPC_FUNC(sub_820B7AB8)

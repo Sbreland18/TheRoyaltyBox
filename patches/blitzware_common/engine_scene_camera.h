@@ -43,4 +43,9 @@ struct Title
 
 // After the title's view setter ran: hands the camera to the renderer if it is the scene's.
 void AfterViewSet(const Title& title);
+
+// Photo Mode's free camera replaces the view the title set (AfterViewSet); at the start of each
+// frame, before the title updates its camera, the title's own view goes back (its camera reads
+// it). Called from the title's frame clock (patches/<game>/frame_rate.cpp).
+void RestoreView();
 } // namespace BKPatches::EngineSceneCamera
