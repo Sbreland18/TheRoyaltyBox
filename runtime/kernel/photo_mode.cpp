@@ -37,6 +37,7 @@ namespace
     float g_player_q[4] = {0, 0, 0, 1};
     float g_eye[3] = {};
     float g_frame_eye[3] = {}; // the title's own eye for this frame's main view
+    std::atomic<float> g_world_scale{1.0f}; // the title's world units per inch (SetWorldScale)
     float g_yaw = 0, g_pitch = 0, g_roll = 0; // radians
     float g_start_yaw = 0, g_start_pitch = 0, g_start_roll = 0;
     float g_fov_scale = 1;
@@ -225,7 +226,8 @@ namespace Port::Photo
                 g_fov_scale = std::clamp(g_fov_scale * std::pow(kZoomStep, -c.zoom), kMinFovScale, kMaxFovScale);
             float right[3], up[3], forward[3];
             Axes(g_yaw, g_pitch, g_roll, right, up, forward);
-            const float step = kSpeed * c.speed * seconds;
+            const float scale = g_world_scale.load(std::memory_order_relaxed);
+            const float step = kSpeed * scale * c.speed * seconds;
             float offset = 0;
             for (int i = 0; i < 3; i++)
             {
@@ -233,9 +235,10 @@ namespace Port::Photo
                 offset += (g_eye[i] - g_player_eye[i]) * (g_eye[i] - g_player_eye[i]);
             }
             // Kept near the player: the world is only streamed (and simulated) around them.
-            if (offset > kMaxDistance * kMaxDistance)
+            const float max_distance = kMaxDistance * scale;
+            if (offset > max_distance * max_distance)
             {
-                const float k = kMaxDistance / std::sqrt(offset);
+                const float k = max_distance / std::sqrt(offset);
                 for (int i = 0; i < 3; i++)
                     g_eye[i] = g_player_eye[i] + (g_eye[i] - g_player_eye[i]) * k;
             }
@@ -281,7 +284,7 @@ namespace Port::Photo
             float d = 0;
             for (int i = 0; i < 3; i++)
                 d = std::max(d, std::fabs(eye[i] - g_frame_eye[i]));
-            if (d > kMatch)
+            if (d > kMatch * g_world_scale.load(std::memory_order_relaxed))
                 return false;
         }
         float right[3], up[3], forward[3];
@@ -291,6 +294,12 @@ namespace Port::Photo
             eye[i] = g_eye[i];
         *fov_scale = g_fov_scale;
         return true;
+    }
+
+    void SetWorldScale(float units_per_inch)
+    {
+        if (units_per_inch > 0.0f)
+            g_world_scale.store(units_per_inch, std::memory_order_relaxed);
     }
 
     bool ResolveRowView(bool main, float view[16], float* fov_scale)

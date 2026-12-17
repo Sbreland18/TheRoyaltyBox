@@ -48,6 +48,10 @@ namespace Port::Photo
     // Returns true and rewrites view (and *fov_scale) when the free camera takes this view.
     bool ResolveRowView(bool main, float view[16], float* fov_scale);
 
+    // Guest: the title's world units per inch (1 by default; a world in metres gives 0.0254).
+    // The free camera's speed, its reach from the player and its eye match scale with it.
+    void SetWorldScale(float units_per_inch);
+
     // Guest: the HUD (DrawInterface) and the first-person arms (DrawWeapon) are hidden.
     bool HideHud();
     bool HideWeapon();
