@@ -59,6 +59,11 @@ namespace Kernel
     // the input layer whenever its bindings change.
     void SetSprintToggle(bool on);
 
+    // Toggle sneak (bindings.ini SneakMode = toggle; Sneak King's RT, a hold): on user 0, a press
+    // of RT keeps it held, as the title sees the pad, until RT or Start is pressed again. Set by
+    // the input layer whenever its bindings change.
+    void SetSneakToggle(bool on);
+
     // Install before the title starts; the provider must outlive the guest.
     void SetInputProvider(InputProvider* provider);
 }

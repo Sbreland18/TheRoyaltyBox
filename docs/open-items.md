@@ -65,3 +65,22 @@
   friends / gamer card / message box UI, STFS devices, XeKeys); revisit any that a later route
   hits.
 * XAudio2 output has no underrun counter, and its summary is written only by the destructor.
+
+## From Phase 4 (2026-12-16)
+
+* Pocketbike Racer has no HUD mask: its HUD is drawn into each band before its bloom and
+  composite, so no copy is the final picture without the HUD (docs/phase4-scene-buffers.md).
+  Its upscaler modes below native stay at native anti-aliasing for the same reason.
+* Frame generation's menu pause reads the pillarboxed picture, which the widescreen patches
+  set only above 16:9; at 16:9 only the 256-scene-draw threshold applies. A transition frame can
+  still be doubled.
+* The arms flag is off under inverted-depth viewports (Big Bumpin', Sneak King). Sneak King's
+  first-person view therefore gets no arms mask yet.
+* Sneak King's HUD rule (screen-space draw with c3 (0, 0, 0, 1) after 16 scene draws) is
+  checked only in the first level.
+* Unlocked frame rate: only the systems listed in docs/phase4-pc-features.md were audited.
+* Pocketbike Racer's draw translation still limits the full grid start (about 40 fps): guest
+  vertex and index change detection hashes about 9 KB per draw.
+* PlayStation prompts cover only the textures uploaded on the checked screens: Big Bumpin' A/B/X,
+  Sneak King A/B, Pocketbike Racer A/B. Y, LB, RB, LT and RT (and Sneak King's in-level
+  `hud_button_*`) need their identities added to `kKnown` once a screen showing them is found.

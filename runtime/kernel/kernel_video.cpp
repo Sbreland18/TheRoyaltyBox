@@ -126,6 +126,8 @@ namespace
     std::atomic<uint64_t> g_vblanks{0};
     std::atomic<uint64_t> g_fences{0};
     Video::SwapHandler g_swap_handler; // set before the title starts, read-only afterwards
+    Video::IdleHandler g_idle_handler; // the same
+    thread_local bool t_command_processor = false; // NullGpuThread: the thread g_idle_handler runs on
     Video::CommandSink* g_sink = nullptr; // likewise
     std::atomic<uint64_t> g_swaps_issued{0}; // VdSwap calls
     // Command processor state for the watchdog report (Video::LogGpuState).
@@ -317,6 +319,8 @@ namespace
                         LOG_GPU(WARN, "  earlier packet: %08X %08X %08X %08X", r.header, r.d0, r.d1, r.d2);
                     }
                 }
+                if (t_command_processor && g_idle_handler)
+                    g_idle_handler();
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
         }
@@ -575,10 +579,12 @@ namespace
         gpu.ctx = &ctx;
         gpu.base = base;
         gpu.stack_top = ctx.r1.u32;
+        t_command_processor = true;
         uint32_t rptr = 0;
         using Clock = std::chrono::steady_clock;
         auto profile_start = Clock::now();
         uint64_t busy_ns = 0, idle_ns = 0, idle_sleeps = 0;
+        auto last_packet = Clock::now() - std::chrono::seconds(1); // when the ring last had packets (polling window)
         while (g_gpu_running.load())
         {
             uint32_t ring_phys, ring_log2, writeback_phys;
@@ -592,9 +598,10 @@ namespace
             }
             const uint32_t ring = ring_log2 != 0 ? GuestMemory::PhysicalToGuest(ring_phys) : 0;
             const uint32_t writeback = writeback_phys != 0 ? GuestMemory::PhysicalToGuest(writeback_phys) : 0;
+            const uint32_t ring_mask = ring != 0 ? (1u << (ring_log2 + 1)) - 1 : 0;
             if (ring != 0)
             {
-                const uint32_t ring_dwords = 1u << (ring_log2 + 1);
+                const uint32_t ring_dwords = ring_mask + 1;
                 uint32_t wptr;
                 const auto busy0 = Clock::now();
                 bool any = false;
@@ -609,20 +616,43 @@ namespace
                         GuestMemory::Write32(writeback, rptr);
                 }
                 if (any)
+                {
                     busy_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - busy0).count());
+                    last_packet = Clock::now();
+                }
             }
-            // Ring empty: wait for the title's next write pointer (Video::NotifyRingWritten, from
-            // the hook on its kick-off function), at most 1 ms (any other writer). A plain 1 ms
-            // sleep here held the level at ~88 fps: each wait cost 1.3 ms of Windows timer
-            // granularity while the title waited on this thread (Phase 4 milestone 9).
+            // Ring empty: watch the title's write pointer. The BK titles store CP_RB_WPTR with a
+            // plain stw (no kick-off hook calls Video::NotifyRingWritten), so a timed wait alone
+            // noticed new packets only when its 1 ms ran out, and the title spun in its GPU fence
+            // wait meanwhile: Big Bumpin' held ~33 fps with its limiter off (Phase 4 round 41;
+            // polling the pointer gave 84-110 fps). Poll it, yielding, for up to 2 ms after the
+            // last packets, then fall back to the 1 ms timed wait (NotifyRingWritten still wakes
+            // it) so an idle title costs no core.
             const auto idle0 = Clock::now();
+            bool written = false;
+            auto ring_moved = [&] { return ring != 0 && (GuestMemory::Read32(kRegCpRbWptr) & ring_mask) != rptr; };
+            if (ring != 0 && idle0 - last_packet < std::chrono::milliseconds(2))
+                while (Clock::now() - idle0 < std::chrono::microseconds(1000) && g_gpu_running.load())
+                {
+                    if (ring_moved())
+                    {
+                        written = true;
+                        break;
+                    }
+                    std::this_thread::yield();
+                }
+            if (!written)
             {
                 std::unique_lock lock(g_ring_mutex);
                 const uint64_t seen = g_ring_writes;
-                g_ring_cv.wait_for(lock, std::chrono::milliseconds(1), [&] { return g_ring_writes != seen || !g_gpu_running.load(); });
+                g_ring_cv.wait_for(lock, std::chrono::milliseconds(1), [&] {
+                    return g_ring_writes != seen || !g_gpu_running.load() || ring_moved();
+                });
             }
             idle_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - idle0).count());
             idle_sleeps++;
+            if (g_idle_handler)
+                g_idle_handler();
             if (g_profile_gpu_thread.load(std::memory_order_relaxed) && Clock::now() - profile_start >= std::chrono::seconds(10))
             {
                 const double total = double(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - profile_start).count());
@@ -876,6 +906,11 @@ void Video::SetSwapHandler(SwapHandler handler)
     g_swap_handler = std::move(handler);
 }
 
+void Video::SetIdleHandler(IdleHandler handler)
+{
+    g_idle_handler = std::move(handler);
+}
+
 void Video::SetSwapIssuedHandler(SwapIssuedHandler handler)
 {
     g_swap_issued_handler = std::move(handler);
@@ -920,6 +955,65 @@ void Video::AddSceneLight(uint64_t frame, const SceneLight& light)
     }
     if (slot.lights.size() < kMaxSceneLights)
         slot.lights.push_back(light);
+}
+
+namespace
+{
+    std::vector<Video::LightRegisterLayout> g_light_layouts;
+    std::vector<Video::LightRegisterLayout> g_light_layouts_set;
+    std::atomic<bool> g_light_layouts_changed{false};
+    std::mutex g_light_layout_mutex;
+    std::vector<Video::EmissiveSource> g_emissive, g_emissive_set;
+    std::atomic<bool> g_emissive_changed{false};
+}
+
+void Video::SetEmissiveSources(const std::vector<EmissiveSource>& sources)
+{
+    std::lock_guard lock(g_light_layout_mutex);
+    g_emissive_set = sources;
+    g_emissive_changed = true;
+}
+
+const std::vector<Video::EmissiveSource>& Video::EmissiveSources()
+{
+    if (g_emissive_changed.exchange(false))
+    {
+        std::lock_guard lock(g_light_layout_mutex);
+        g_emissive = g_emissive_set;
+    }
+    return g_emissive;
+}
+
+namespace
+{
+std::atomic<float> g_sun_share_default{0.0f};
+}
+
+void Video::SetSunShareDefault(float share)
+{
+    g_sun_share_default.store(share, std::memory_order_relaxed);
+}
+
+float Video::SunShareDefault()
+{
+    return g_sun_share_default.load(std::memory_order_relaxed);
+}
+
+void Video::SetLightRegisterLayouts(const std::vector<LightRegisterLayout>& layouts)
+{
+    std::lock_guard lock(g_light_layout_mutex);
+    g_light_layouts_set = layouts;
+    g_light_layouts_changed = true;
+}
+
+const std::vector<Video::LightRegisterLayout>& Video::LightRegisterLayouts()
+{
+    if (g_light_layouts_changed.exchange(false))
+    {
+        std::lock_guard lock(g_light_layout_mutex);
+        g_light_layouts = g_light_layouts_set;
+    }
+    return g_light_layouts;
 }
 
 void Video::GetSceneLights(uint64_t frame, std::vector<SceneLight>& out)

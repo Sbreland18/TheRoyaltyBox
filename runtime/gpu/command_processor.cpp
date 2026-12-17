@@ -196,6 +196,7 @@ void CommandProcessor::LoadShader(bool pixel, const uint32_t* microcode, uint32_
         s.dwords = dwords;
         s.pixel = pixel;
         s.microcode.assign(microcode, microcode + dwords);
+        s.microcode_guest = source;
         s.no_exec = !pixel && HasNoExec(microcode, dwords);
         if (auto c = m_containers_by_microcode.find(hash); c != m_containers_by_microcode.end())
             s.container = c->second;
@@ -465,7 +466,13 @@ void CommandProcessor::SetFrameGenerationInputs(uint64_t swap_index, bool debug_
     Rhi::Texture* hudless = m_masks.HudLessColour();
     if (hudless == nullptr)
         hudless = m_front; // no HUD drawn over the scene this frame: the frame itself
-    if (debug_view || m_scene.Exported() != swap_index || hudless == nullptr || m_scene.DeviceDepth() == nullptr ||
+    // Paused on a frame that showed a movie or a menu backdrop picture, or drew few draws with
+    // the scene camera: Big Bumpin' and Sneak King keep setting it on their menus, and draw a
+    // few depth-tested draws there (5 or 30 a frame under the movies, 85-170 for Big Bumpin's
+    // arena models on Select Ride), where a match draws 500-640, a Sneak King level 900-2000
+    // and a Pocketbike Racer race 1500-3500 (21:9).
+    constexpr uint32_t kSceneDrawsMin = 256;
+    if (debug_view || m_picture_drawn || m_scene_draws_frame < kSceneDrawsMin || m_scene.Exported() != swap_index || hudless == nullptr || m_scene.DeviceDepth() == nullptr ||
         m_scene.MotionVectors() == nullptr)
     {
         m_device->SetFrameGenerationInputs(nullptr);
@@ -575,8 +582,24 @@ void CommandProcessor::EndFrame(uint64_t swap_index)
         m_jitter[1] = halton(m_jitter_index, 3) - 0.5f;
         m_jittered = false;
         m_scene_colour_base = 0;
-        m_scene_colour_right = 0;
+        m_scene_colour_area = 0;
         m_scene_resolved = false;
+        m_title_depth_resolved = false;
+        m_scene_draws_in_tile = 0;
+        m_tile_scene_drawn = false;
+        m_tile_overlay = false;
+        m_picture_drawn = false;
+        m_scene_draws_frame = 0;
+        // Pocketbike Racer's HUD inside its bands (RenderDraw), seen in every frame of a race;
+        // once, in a frame of Big Bumpin's start-up, it was not that.
+        m_overlay_frames = m_overlay_this_frame ? m_overlay_frames + 1 : 0;
+        m_overlay_this_frame = false;
+        if (m_overlay_frames == 30 && !m_overlay_in_tiles)
+        {
+            m_overlay_in_tiles = true; // UpdateUpscaler: no render-size modes for this title
+            LOG_GPU(INFO, "Scene tiles: 30 frames running cleared depth in a tile after its scene; what follows in each tile is taken for the HUD");
+        }
+        m_band_clear.pending = false; // not carried into the next frame
         m_scene_camera = -1;
         m_scaled_drawn = false;
         m_scaled_surface = 0;

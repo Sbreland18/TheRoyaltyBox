@@ -499,7 +499,7 @@ void PcSettingsPanel::Build(uint64_t now_ns)
     std::vector<Port::MenuPointer::Hit> hits;
     const float m = 28.0f * scale;
     float y = p0.y + m;
-    dl->AddText(mono, 14.0f * scale, ImVec2(p0.x + m, y), Rgb(kAsh, 1), "CONDEMNED 2 // PC PORT");
+    dl->AddText(mono, 14.0f * scale, ImVec2(p0.x + m, y), Rgb(kAsh, 1), v.title.c_str());
     {
         const char* hint = "SAVED AS YOU CHANGE THEM";
         const ImVec2 hs = mono->CalcTextSizeA(14.0f * scale, FLT_MAX, 0, hint);

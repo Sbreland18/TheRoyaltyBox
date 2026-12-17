@@ -17,12 +17,15 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -56,7 +59,8 @@ namespace
     // HDR10 back buffer's 2 bits), the colour encoded as the back buffer's.
     constexpr Rhi::Format kFrameGenUiFormat = Rhi::Format::R16G16B16A16_FLOAT;
     constexpr DXGI_FORMAT kFrameGenUiDxgiFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    constexpr uint64_t kUploadRingSize = 64ull << 20;   // per frame in flight
+    constexpr uint64_t kUploadRingSize = 64ull << 20;   // per frame in flight, at first
+    constexpr uint64_t kUploadRingMax = 512ull << 20;   // the most a frame slot's ring grows to
     constexpr uint32_t kDepthStencilViewCount = 64;
     constexpr uint32_t kShaderViewCount = 65536;        // bindless texture views
     constexpr uint32_t kOverlayViewCount = 16;          // the heap's last views: Dear ImGui's textures
@@ -1431,6 +1435,8 @@ namespace
         {
             if (!EnsureOpen())
                 return false;
+            CensusFrame();
+            m_census_last = "the frame's start";
             const uint32_t back = m_swap_chain->GetCurrentBackBufferIndex();
             ID3D12Resource* back_buffer = m_back_buffers[back].Get();
             D3D12_VIEWPORT fg_vp{};
@@ -1512,6 +1518,15 @@ namespace
             MarkPresent(Rhi::LatencyMarker::PresentStart, latency_frame);
             if (m_framegen != nullptr)
                 m_framegen->BeforePresent(m_fg_frame_id);
+            // The present mode, once and again when VSync is switched (as the Vulkan backend's
+            // swap chain line says FIFO / immediate).
+            if (const int mode = sync_interval != 0 ? 1 : m_tearing ? 2 : 3; mode != m_logged_present_mode)
+            {
+                m_logged_present_mode = mode;
+                LOG_GPU(INFO, "D3D12: presenting %s", mode == 1   ? "with VSync (sync interval 1)"
+                                                      : mode == 2 ? "without VSync, tearing allowed (VRR follows the frame rate)"
+                                                                  : "without VSync (tearing not supported: the compositor's rate)");
+            }
             const auto present_start = std::chrono::steady_clock::now();
             const HRESULT result =
                 m_swap_chain->Present(sync_interval, sync_interval == 0 && m_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -1665,6 +1680,11 @@ namespace
         {
             if (EnsureOpen())
             {
+                if (m_census && m_marker_depth == 0)
+                {
+                    m_census_last = CensusName(name);
+                    m_census_names.insert(m_census_last);
+                }
                 PIXBeginEvent(m_list.Get(), name);
                 m_marker_depth++;
             }
@@ -1684,6 +1704,68 @@ namespace
         {
             if (m_marker_depth == 0 && m_unmarked.insert(what).second)
                 LOG_GPU(WARN, "GPU work outside a debug marker: %s", what.empty() ? "(unnamed)" : what.c_str());
+        }
+
+        // The GPU marker log (environment BK_GPU_MARKER_LOG=1, for checking CLAUDE.md §14 without
+        // a capture tool; it also turns on the per-draw markers, as a capture tool does): every
+        // draw, dispatch, clear, copy, upload and structure build the frame records is counted,
+        // with those outside any debug marker, and the outermost markers' names are listed
+        // (cut at their first digit). The device's own passes (the upscalers, denoisers, NRC, frame
+        // generation, the overlay and Present) record inside their own PIX events.
+        static bool CensusWanted()
+        {
+            static const bool wanted = [] {
+                char* v = nullptr;
+                size_t length = 0;
+                const bool on = _dupenv_s(&v, &length, "BK_GPU_MARKER_LOG") == 0 && v != nullptr && v[0] == '1';
+                free(v);
+                return on;
+            }();
+            return wanted;
+        }
+        static std::string CensusName(const char* name)
+        {
+            // Cut at the first digit ("Draw 12: prim 4, ...", "Resolve (0,0)-(640,480) to ...").
+            std::string n(name != nullptr ? name : "");
+            const size_t digit = n.find_first_of("0123456789");
+            if (digit != std::string::npos)
+                n = n.substr(0, digit) + "...";
+            return n;
+        }
+        void Census(const char* kind)
+        {
+            if (!m_census)
+                return;
+            m_census_counts[kind]++;
+            if (m_marker_depth == 0)
+            {
+                m_census_outside++;
+                if (m_census_outside_kinds.insert(std::string(kind) + " after " + m_census_last).second)
+                    LOG_GPU(WARN, "GPU marker log: a %s outside any debug marker (frame %llu, after \"%s\")", kind,
+                            static_cast<unsigned long long>(m_census_frames), m_census_last.c_str());
+            }
+        }
+        void CensusFrame()
+        {
+            if (!m_census)
+                return;
+            if ((++m_census_frames % 1800) != 0)
+                return;
+            std::string kinds, names;
+            uint64_t total = 0;
+            for (const auto& [kind, count] : m_census_counts)
+            {
+                total += count;
+                kinds += (kinds.empty() ? "" : ", ") + std::to_string(count) + " " + kind;
+            }
+            for (const std::string& n : m_census_names)
+                names += (names.empty() ? "" : "; ") + n;
+            LOG_GPU(INFO, "GPU marker log: frames %llu-%llu: %llu commands (%s), %llu outside any debug marker; outermost markers: %s",
+                    static_cast<unsigned long long>(m_census_frames - 1799), static_cast<unsigned long long>(m_census_frames),
+                    static_cast<unsigned long long>(total), kinds.c_str(), static_cast<unsigned long long>(m_census_outside),
+                    names.c_str());
+            m_census_counts.clear();
+            m_census_outside = 0;
         }
 
         bool Resize(uint32_t width, uint32_t height) override
@@ -2686,6 +2768,7 @@ namespace
             build.Inputs = inputs;
             build.DestAccelerationStructureData = a.buffer->GetGPUVirtualAddress();
             build.ScratchAccelerationStructureData = a.scratch->GetGPUVirtualAddress();
+            Census("acceleration structure build");
             CheckMarked("acceleration structure build: " + std::string(a.name.begin(), a.name.end()));
             m_list4->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
             // The structure is read by the next build (TLAS) or trace only after this one ends.
@@ -3020,6 +3103,7 @@ namespace
 
         void Dispatch(Rhi::ComputePipeline& pipeline, const Rhi::ComputeBindings& bindings, uint32_t x, uint32_t y, uint32_t z) override
         {
+            Census("compute dispatch");
             if (!BindCompute(bindings))
                 return;
             CheckMarked(static_cast<D3D12ComputePipeline&>(pipeline).name);
@@ -3116,6 +3200,7 @@ namespace
 
         void DispatchRays(Rhi::ComputePipeline& pipeline, const Rhi::ComputeBindings& bindings, uint32_t width, uint32_t height) override
         {
+            Census("ray dispatch");
             auto& p = static_cast<D3D12RayGenPipeline&>(pipeline);
             if (m_list4 == nullptr || !BindCompute(bindings))
                 return;
@@ -3222,6 +3307,7 @@ namespace
         void DispatchFixed(Rhi::ComputePipeline& pipeline, const Rhi::FixedComputeBindings& bindings, uint32_t x, uint32_t y,
                            uint32_t z) override
         {
+            Census("compute dispatch");
             auto& p = static_cast<D3D12ComputePipeline&>(pipeline);
             if (p.root == nullptr || !EnsureOpen())
                 return;
@@ -3433,6 +3519,7 @@ namespace
 
         void UploadTexture(Rhi::Texture& texture, const void* data, uint32_t row_pitch, uint32_t slice) override
         {
+            Census("upload");
             auto& t = static_cast<D3D12Texture&>(texture);
             if (!EnsureOpen())
                 return;
@@ -3547,6 +3634,7 @@ namespace
 
         void CopyBuffer(Rhi::Buffer& dst, uint32_t dst_offset, Rhi::Buffer& src, uint32_t src_offset, uint32_t size) override
         {
+            Census("copy");
             auto& d = static_cast<D3D12Buffer&>(dst);
             auto& s = static_cast<D3D12Buffer&>(src);
             if (size == 0 || &d == &s || dst_offset + uint64_t(size) > d.size || src_offset + uint64_t(size) > s.size ||
@@ -3653,6 +3741,7 @@ namespace
 
         void UploadBuffer(Rhi::Buffer& buffer, uint32_t offset, const void* data, uint32_t size) override
         {
+            Census("upload");
             auto& b = static_cast<D3D12Buffer&>(buffer);
             Upload u;
             if (size == 0 || offset + uint64_t(size) > b.size || !EnsureOpen() || !Allocate(size, 16, u))
@@ -3879,6 +3968,7 @@ namespace
 
         void ClearTexture(Rhi::Texture& target, const float rgba[4], const Rhi::Rect* rect) override
         {
+            Census("clear");
             auto& t = static_cast<D3D12Texture&>(target);
             if (t.rtv < 0 || !EnsureOpen())
                 return;
@@ -3889,6 +3979,7 @@ namespace
 
         void ClearDepth(Rhi::Texture& depth, float value, uint8_t stencil, const Rhi::Rect* rect) override
         {
+            Census("clear");
             auto& t = static_cast<D3D12Texture&>(depth);
             if (t.dsv < 0 || !EnsureOpen())
                 return;
@@ -3901,6 +3992,7 @@ namespace
         void CopyTexture(Rhi::Texture& dst, uint32_t dst_x, uint32_t dst_y, Rhi::Texture& src, uint32_t src_x, uint32_t src_y,
                          uint32_t width, uint32_t height) override
         {
+            Census("copy");
             auto& d = static_cast<D3D12Texture&>(dst);
             auto& s = static_cast<D3D12Texture&>(src);
             if (!EnsureOpen() || &d == &s)
@@ -3923,6 +4015,7 @@ namespace
 
         void CopyStencil(Rhi::Texture& dst, Rhi::Texture& depth_stencil) override
         {
+            Census("copy");
             auto& d = static_cast<D3D12Texture&>(dst);
             auto& s = static_cast<D3D12Texture&>(depth_stencil);
             if (!EnsureOpen() || s.format != Rhi::Format::D32_FLOAT_S8 || d.format != Rhi::Format::R8_UNORM || d.width != s.width ||
@@ -4000,12 +4093,14 @@ namespace
 
         void Draw(uint32_t vertex_count, uint32_t first_vertex) override
         {
+            Census("draw");
             if (PrepareDraw())
                 m_list->DrawInstanced(vertex_count, 1, first_vertex, 0);
         }
 
         void DrawIndexed(uint32_t index_count, int32_t base_vertex) override
         {
+            Census("draw");
             if (PrepareDraw())
                 m_list->DrawIndexedInstanced(index_count, 1, 0, base_vertex, 0);
         }
@@ -4018,6 +4113,8 @@ namespace
             uint8_t* upload_cpu = nullptr;
             D3D12_GPU_VIRTUAL_ADDRESS upload_gpu = 0;
             uint64_t upload_used = 0;
+            uint64_t upload_size = kUploadRingSize; // grown when a frame needs more (EnsureOpen)
+            uint64_t overflow_bytes = 0;            // allocated beyond the ring by the slot's last frame
             uint64_t fence_value = 0;
             std::vector<ComPtr<ID3D12Resource>> overflow; // upload buffers beyond the ring
             bool timed = false; // its start and end timestamps were resolved (GpuFrameMs)
@@ -4298,6 +4395,28 @@ namespace
                 return false;
             if (m_timestamps != nullptr)
                 m_list->EndQuery(m_timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, m_frame_slot * 2);
+            // The slot's last frame went past its ring (each further upload then took a buffer of
+            // its own, a committed resource per draw: Pocketbike Racer's full grid uploads about
+            // 66 MB of constants a frame). Its GPU work is done (the fence above), so the ring is
+            // made large enough now, up to kUploadRingMax.
+            if (f.overflow_bytes != 0 && f.upload_size < kUploadRingMax)
+            {
+                uint64_t size = f.upload_size;
+                while (size < f.upload_size + f.overflow_bytes && size < kUploadRingMax)
+                    size *= 2;
+                const uint64_t was = f.upload_size;
+                f.upload_size = size;
+                if (CreateUploadRing(f))
+                    LOG_GPU(INFO, "D3D12: frame upload ring %u grown from %llu MB to %llu MB (the frame needed %llu MB)", m_frame_slot,
+                            static_cast<unsigned long long>(was >> 20), static_cast<unsigned long long>(size >> 20),
+                            static_cast<unsigned long long>((was + f.overflow_bytes) >> 20));
+                else
+                {
+                    f.upload_size = was;
+                    CreateUploadRing(f);
+                }
+            }
+            f.overflow_bytes = 0;
             f.upload_used = 0;
             f.overflow.clear();
             m_fixed_views_used = 0;
@@ -4316,12 +4435,13 @@ namespace
         {
             Frame& f = m_frames[m_frame_slot];
             const uint64_t offset = (f.upload_used + alignment - 1) & ~(alignment - 1);
-            if (offset + size > kUploadRingSize)
+            if (offset + size > f.upload_size)
             {
+                f.overflow_bytes += size;
                 // Ring full: a dedicated upload buffer that lives until this frame slot is reused.
                 if (!m_ring_full_logged)
                     LOG_GPU(INFO, "D3D12: frame upload ring (%llu MB) full; using extra upload buffers this frame",
-                            static_cast<unsigned long long>(kUploadRingSize >> 20));
+                            static_cast<unsigned long long>(f.upload_size >> 20));
                 m_ring_full_logged = true;
                 D3D12_HEAP_PROPERTIES heap{};
                 heap.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -4354,7 +4474,7 @@ namespace
             heap.Type = D3D12_HEAP_TYPE_UPLOAD;
             D3D12_RESOURCE_DESC rd{};
             rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            rd.Width = kUploadRingSize;
+            rd.Width = f.upload_size;
             rd.Height = 1;
             rd.DepthOrArraySize = 1;
             rd.MipLevels = 1;
@@ -4935,6 +5055,7 @@ namespace
         ComPtr<ID3D12CommandQueue> m_queue;
         ComPtr<IDXGISwapChain3> m_swap_chain;
         bool m_tearing = false; // DXGI_FEATURE_PRESENT_ALLOW_TEARING
+        int m_logged_present_mode = 0; // EndFrame's last logged mode: 1 VSync, 2 tearing, 3 neither
         std::array<ComPtr<ID3D12Resource>, kBackBufferCount> m_back_buffers;
         ComPtr<ID3D12DescriptorHeap> m_rtv_heap, m_dsv_heap, m_srv_heap, m_sampler_heap;
         uint32_t m_dsv_size = 0, m_dsv_next = 0;
@@ -5032,6 +5153,11 @@ namespace
         Rhi::D3D12::RadianceCacheBackend* m_radiance_backend = nullptr; // the live NRC cache's, if any
         int m_marker_depth = 0;              // debug markers open in the command list
         std::unordered_set<std::string> m_unmarked; // work already logged as outside a marker (CheckMarked)
+        const bool m_census = CensusWanted();      // the GPU marker log (Census)
+        uint64_t m_census_frames = 0, m_census_outside = 0;
+        std::map<std::string, uint64_t> m_census_counts;
+        std::set<std::string> m_census_names, m_census_outside_kinds;
+        std::string m_census_last = "the frame's start"; // the last outermost marker opened
         UINT SwapChainFlags() const
         {
             return DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (m_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);

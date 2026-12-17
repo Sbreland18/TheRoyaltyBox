@@ -22,6 +22,16 @@
 //   - the trigger keeps its own "R" and the "T" becomes a "2" in the same white-on-black
 //     lettering (R2).
 // The symbols are plain geometric shapes, drawn here.
+//
+// Big Bumpin', Sneak King and Pocketbike Racer draw their prompts from compressed textures of
+// their packages (DXT3 / DXT5, found with --dump-textures on the menus, the matches, races and
+// levels and the pause menus): Big Bumpin' A, B and X (64 x 64 glossy balls with a black
+// letter), Sneak King A and B (a 42-pixel glossy ball in a 64 x 64 texture) and Pocketbike Racer
+// A and B (32 x 32 flat balls with a white letter). Their identities (MaterialOverrides::
+// Identity, the --dump-textures names) are listed in button_glyphs.cpp (kKnown), so nothing of
+// the games' is needed: the PlayStation version is drawn entirely here, in the image's style
+// (ball size, rim, gloss or flat), with the symbol in place of the letter (MatchKnown, Known).
+// No Y, shoulder or trigger image was uploaded on those screens.
 
 #include "material_overrides.h"
 #include "rhi.h"
@@ -66,6 +76,13 @@ public:
     const MaterialOverrides::Image& PlayStation(Kind kind, Rhi::Format format, uint32_t width, uint32_t height,
                                                 const uint8_t* texels);
 
+    // A prompt texture of these games by its identity (kKnown), or false.
+    static bool MatchKnown(uint64_t identity, uint32_t width, uint32_t height, Kind& kind);
+    // Its PlayStation version (R8G8B8A8, made on first use, then kept).
+    const MaterialOverrides::Image& Known(uint64_t identity, Kind kind, uint32_t width, uint32_t height);
+    // The drawing for MatchKnown's textures (upload layout B, G, R, A), for the unit test.
+    static Image DrawKnown(uint64_t identity, Kind kind, uint32_t width, uint32_t height);
+
     static const char* Name(Kind kind);
     static const char* Name(Set set) { return set == Set::PlayStation ? "PlayStation" : "Xbox"; }
 
@@ -93,4 +110,5 @@ private:
     };
     std::unordered_map<Key, Kind, KeyHash> m_by_hash;
     std::unordered_map<Key, MaterialOverrides::Image, KeyHash> m_made;
+    std::unordered_map<uint64_t, MaterialOverrides::Image> m_known;
 };

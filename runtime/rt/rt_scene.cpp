@@ -23,11 +23,13 @@ cbuffer ViewConstants : register(b0)
 {
     float4 g_ClipToWorld[4]; // clip -> eye-relative world (homogeneous)
     uint2 g_Size;
-    uint g_View;             // 1 normals, 2 depth, 3 draws, 4 lights
+    uint g_View;             // 1 normals, 2 depth, 3 draws, 4 lights, 5 cache, 6 behind, 8 sun
     uint g_DrawCount;        // draws (draws view) or lights (lights view)
     float g_Near;
     uint g_GeometryTable;    // byte offset in g_DrawStarts of the geometries' first triangles
-    float2 g_Pad;
+    float g_Far;             // the far plane (0: none)
+    float g_Pad;
+    float4 g_Sun;            // sun view: the first directional light's travel direction (w 1 if any)
 };
 RaytracingAccelerationStructure g_Scene : register(t0);
 ByteAddressBuffer g_Positions : register(t1);  // float4 per vertex, three per triangle
@@ -52,7 +54,7 @@ float3 HashColour(uint i)
 
 struct Light
 {
-    float3 position; // relative to the eye
+    float3 position; // relative to the eye (directional: the direction the light travels)
     float inv_radius;
     float3 colour;
     uint type;       // Video::SceneLight::Type
@@ -126,8 +128,21 @@ float3 Lights(float3 p, float3 n, float3 dir, float hit_t)
                 rgb += l.colour * ndotl * mask;
             continue;
         }
-        if (l.type == 4 || l.inv_radius <= 0.0)
-            continue; // directional: not yet
+        if (l.type == 4)
+        {
+            // Directional (PackLights: position holds the direction the light travels). Its
+            // shadow ray stops at a quarter of the far plane (sky domes around the eye are in
+            // the scene's structures); a shadowed surface keeps a quarter of the light, so the
+            // light shows where its shadow ray is blocked.
+            const float3 to_light = -normalize(l.position);
+            const float ndotl = dot(n, to_light);
+            const float reach = g_Far > 0.0 ? 0.25 * g_Far : 100000.0;
+            if (ndotl > 0.0)
+                rgb += l.colour * ndotl * (Visible(p + n * 0.05, p + to_light * reach) ? 1.0 : 0.25);
+            continue;
+        }
+        if (l.inv_radius <= 0.0)
+            continue;
         // A dot at the light, if it is in front of what the ray hit.
         const float t = dot(l.position, dir);
         if (t > 0.0 && t < hit_t && length(l.position - t * dir) < 0.004 * t)
@@ -160,10 +175,11 @@ void main(uint3 id : SV_DispatchThreadID)
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     // The cache view sees only the kept static geometry (instance mask 4, RtScene's static
     // cache); the others the frame's own (1 opaque, 2 alpha-tested), whose hits they look up.
-    q.TraceRayInline(g_Scene, RAY_FLAG_NONE, g_View >= 5 ? 4 : 3, ray);
+    const bool cached = g_View == 5 || g_View == 6;
+    q.TraceRayInline(g_Scene, RAY_FLAG_NONE, cached ? 4 : 3, ray);
     q.Proceed();
     float3 rgb = 0.0;
-    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && g_View >= 5)
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && cached)
     {
         // Kept geometry (its triangles are not in g_Positions): the depth view's scale, in orange.
         const float z = q.CommittedRayT() * abs(dot(dir, Direction(0.0)));
@@ -185,6 +201,47 @@ void main(uint3 id : SV_DispatchThreadID)
             rgb = n * 0.5 + 0.5;
         else if (g_View == 4)
             rgb = Lights(dir * q.CommittedRayT(), n, dir, q.CommittedRayT());
+        else if (g_View == 8)
+        {
+            // What the sun's shadow ray meets: lit surfaces grey by N.L, shadowed ones in the
+            // colour of the draw that blocks them (the draws view's colours), brighter the
+            // nearer the blocker; surfaces facing away dark blue; no directional light, black.
+            if (g_Sun.w > 0.0)
+            {
+                const float3 to_light = -normalize(g_Sun.xyz);
+                const float ndotl = dot(n, to_light);
+                if (ndotl <= 0.0)
+                    rgb = float3(0.0, 0.0, 0.15);
+                else
+                {
+                    RayDesc s;
+                    s.Origin = dir * q.CommittedRayT() + n * 0.05;
+                    s.Direction = to_light;
+                    s.TMin = 0.001;
+                    s.TMax = 1e7;
+                    RayQuery<RAY_FLAG_FORCE_OPAQUE> sq;
+                    sq.TraceRayInline(g_Scene, RAY_FLAG_NONE, 3, s); // the frame's own geometry
+                    sq.Proceed();
+                    if (sq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+                        rgb = 0.3 + 0.7 * ndotl;
+                    else
+                    {
+                        const uint sp = g_DrawStarts.Load(g_GeometryTable + (sq.CommittedInstanceID() + sq.CommittedGeometryIndex()) * 4u) +
+                                        sq.CommittedPrimitiveIndex();
+                        uint lo = 0, hi = g_DrawCount;
+                        while (hi - lo > 1)
+                        {
+                            const uint mid = (lo + hi) / 2;
+                            if (g_DrawStarts.Load(mid * 4u) <= sp)
+                                lo = mid;
+                            else
+                                hi = mid;
+                        }
+                        rgb = HashColour(lo) * (0.35 + 0.65 * (1.0 - saturate(log2(1.0 + sq.CommittedRayT()) / 16.0)));
+                    }
+                }
+            }
+        }
         else if (g_View == 2)
         {
             const float z = q.CommittedRayT() * dot(dir, Direction(0.0));
@@ -1137,6 +1194,18 @@ float Occluder(RayDesc ray)
     return -1.0;
 }
 
+// The surface's normal at pixel p (position c), from its neighbours' positions, toward the eye.
+float3 SurfaceNormal(int2 p, float4 c)
+{
+    const float4 l = ShadowViewPos(p + int2(-1, 0)), r = ShadowViewPos(p + int2(1, 0));
+    const float4 u = ShadowViewPos(p + int2(0, -1)), d = ShadowViewPos(p + int2(0, 1));
+    const float3 dx = l.w > 0.0 && (r.w == 0.0 || length(c.xyz - l.xyz) < length(r.xyz - c.xyz)) ? c.xyz - l.xyz : r.xyz - c.xyz;
+    const float3 dy = u.w > 0.0 && (d.w == 0.0 || length(c.xyz - u.xyz) < length(d.xyz - c.xyz)) ? c.xyz - u.xyz : d.xyz - c.xyz;
+    float3 n = cross(dy, dx);
+    n = dot(n, n) > 0.0 ? normalize(n) : -normalize(c.xyz);
+    return dot(n, c.xyz) > 0.0 ? -n : n;
+}
+
 #if defined(SOFT_SHADOWS)
 // Soft shadows (RtSoftShadows): one ray a pixel toward a random point of the light, taken as a
 // disc of radius g_Soft.x facing the pixel; SIGMA's inputs, tile-local (the rectangle's
@@ -1198,7 +1267,8 @@ void main(uint3 id : SV_DispatchThreadID)
     ray.Direction = to / dist;
     ray.TMin = bias;
     ray.TMax = max(dist - 12.0, bias);
-    const float occluder = Occluder(ray);
+    // The sun (w -1): a surface facing away is dark in the game's own light already.
+    const float occluder = g_Light.w < 0.0 && dot(n, ray.Direction) <= 0.0 ? -1.0 : Occluder(ray);
     g_Output[t] = SIGMA_FrontEnd_PackPenumbra(occluder >= 0.0 ? occluder : NRD_FP16_MAX, centre_dist, 2.0 * g_Soft.x);
     g_NrdNormal[t] = NRD_FrontEnd_PackNormalAndRoughness(n, 1.0, 0.0);
     g_NrdViewZ[t] = abs(dot(g_ViewZ.xyz, c.xyz) + g_ViewZ.w);
@@ -1281,7 +1351,9 @@ void main(uint3 id : SV_DispatchThreadID)
         ray.Direction = to / dist;
         ray.TMin = bias;
         ray.TMax = max(dist - 12.0, bias);
-        blocked = Occluder(ray) >= 0.0 ? 1.0 : 0.0;
+        // The sun (w -1): a surface facing away is dark in the game's own light already.
+        if (g_Light.w >= 0.0 || dot(SurfaceNormal(int2(p), c), ray.Direction) > 0.0)
+            blocked = Occluder(ray) >= 0.0 ? 1.0 : 0.0;
     }
     g_Output[p] = float4(blocked, 0.0, 0.0, 1.0);
 }
@@ -1505,8 +1577,22 @@ float3 LightAt(uint i, float3 p, float3 n, out float weight, out float3 to)
         weight = dot(light, float3(0.299, 0.587, 0.114));
         return light;
     }
-    if (l.type == 4 || l.inv_radius <= 0.0)
-        return 0.0; // directional: as the lights view, not yet
+    if (l.type == 4)
+    {
+        // Directional (PackLights: position holds the direction it travels): far along its way
+        // back (the shadow ray stops 12 units short of `to`; the sky dome is not in the
+        // structures).
+        const float3 dir = normalize(l.position);
+        const float ndotl = -dot(n, dir);
+        if (ndotl <= 0.0)
+            return 0.0;
+        to = -dir * 100000.0;
+        const float3 light = max(l.colour, 0.0) * ndotl;
+        weight = dot(light, float3(0.299, 0.587, 0.114));
+        return light;
+    }
+    if (l.inv_radius <= 0.0)
+        return 0.0;
     to = l.position - p;
     const float d = length(to);
     const float falloff = saturate(1.0 - d * l.inv_radius);
@@ -1688,7 +1774,8 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             float words[20] = {};
             for (int i = 0; i < 3; i++)
-                words[i] = float(double(l.position[i]) - double(scene.camera.eye[i]));
+                words[i] = l.type == Video::SceneLight::Type::Directional ? l.direction[i]
+                                                                           : float(double(l.position[i]) - double(scene.camera.eye[i]));
             words[3] = l.inv_radius;
             for (int i = 0; i < 3; i++)
                 words[4 + i] = l.colour[i];
@@ -1719,7 +1806,9 @@ void main(uint3 id : SV_DispatchThreadID)
         uint32_t draw_count;
         float near_plane;
         uint32_t geometry_table;
-        float pad[2];
+        float far_plane;
+        float pad;
+        float sun[4];
     };
 }
 
@@ -1869,7 +1958,10 @@ void RtScene::BakeOpacity(const CapturedScene& scene, std::vector<Rhi::RayGeomet
         m_opacity_failed = true;
         return;
     }
-    m_device.UploadBuffer(*m_opacity_records, 0, records.data(), record_bytes);
+    {
+        Rhi::ScopedMarker marker(m_device, "Opacity micromaps: draws");
+        m_device.UploadBuffer(*m_opacity_records, 0, records.data(), record_bytes);
+    }
     const uint32_t constants[4] = {uint32_t(records.size() / 8), triangles, 0, 0};
     Rhi::ComputeBindings bind;
     bind.constants = constants;
@@ -1927,12 +2019,26 @@ namespace
     }
 }
 
+// The far plane of a perspective view_to_clip whose row 2 is (0, 0, a, b): depth = a + b / z
+// is 0 at z = -b / a and 1 at z = b / (1 - a); with inverted depth the far plane is the first,
+// otherwise the second: the farther of the two. 0 if neither is finite and positive.
+float RtScene::FarPlane(const Video::SceneCamera& camera)
+{
+    const double a = camera.view_to_clip[10], b = camera.view_to_clip[11];
+    double far_plane = 0.0;
+    if (a != 0.0 && -b / a > 0.0)
+        far_plane = -b / a;
+    if (a != 1.0 && b / (1.0 - a) > far_plane)
+        far_plane = b / (1.0 - a);
+    return std::isfinite(far_plane) && far_plane < 1e9 ? float(far_plane) : 0.0f;
+}
+
 bool RtScene::ParseDebugView(const char* text, DebugView& out)
 {
     static const std::pair<const char*, DebugView> kNames[] = {
         {"off", DebugView::Off},     {"normals", DebugView::Normals}, {"depth", DebugView::Depth},
         {"draws", DebugView::Draws}, {"lights", DebugView::Lights}, {"cache", DebugView::Cache}, {"behind", DebugView::Behind},
-        {"nrc", DebugView::Nrc}};
+        {"nrc", DebugView::Nrc},     {"sun", DebugView::Sun}};
     for (const auto& [name, view] : kNames)
         if (_stricmp(text, name) == 0)
         {
@@ -1961,8 +2067,16 @@ Rhi::Texture* RtScene::OnSceneCaptured(const CapturedScene& scene)
     // eye moves the origin). Consecutive draws of the same kind are one geometry (their
     // vertices are consecutive in the buffer).
     std::vector<Rhi::RayGeometry> opaque, alpha;
+    // Sky domes (Track::sky, from earlier frames' bounds) are left out: they would hide the sun
+    // and fill every ray that leaves the scene.
+    uint32_t sky = 0;
     for (const CapturedDraw& d : scene.draws)
     {
+        if (const auto t = m_tracks.find(d.cache_key); t != m_tracks.end() && t->second.sky && t->second.frame + 60 > m_frames + 1)
+        {
+            sky++;
+            continue;
+        }
         auto& list = d.alpha_test ? alpha : opaque;
         if (!list.empty() && list.back().offset / Rhi::kCapturedVertexBytes + list.back().vertex_count == d.first_vertex)
             list.back().vertex_count += d.vertex_count;
@@ -2021,9 +2135,14 @@ Rhi::Texture* RtScene::OnSceneCaptured(const CapturedScene& scene)
     BuildHitTable(scene);
     if ((m_frames++ % 600) == 0)
     {
-        LOG_RT(INFO, "Ray tracing: frame %llu, BLAS of %u triangles from %zu draws, TLAS of 1 instance, %zu lights",
-               static_cast<unsigned long long>(scene.frame), scene.vertex_count / 3, scene.draws.size(),
-               scene.lights.size());
+        uint32_t masks[3] = {};
+        for (const Rhi::RayInstance& i : instances)
+            masks[i.mask == 1 ? 0 : i.mask == 2 ? 1 : 2]++;
+        LOG_RT(INFO,
+               "Ray tracing: frame %llu, BLAS of %u triangles from %zu draws (%u sky left out), TLAS of %zu instances (%u opaque, "
+               "%u alpha-tested, %u cached), %zu lights",
+               static_cast<unsigned long long>(scene.frame), scene.vertex_count / 3, scene.draws.size(), sky, instances.size(), masks[0],
+               masks[1], masks[2], scene.lights.size());
         static const char* const kTypes[] = {"point", "spot projector", "cube projector", "spot projector 2", "directional",
                                              "directional projector"};
         for (const Video::SceneLight& l : scene.lights)
@@ -2084,9 +2203,12 @@ void RtScene::RequestBounds(const CapturedScene& scene, const std::vector<const 
             break;
         ranges.push_back(d->first_vertex);
         ranges.push_back(d->vertex_count);
-        read.draws.push_back(d->identity);
+        read.draws.push_back(d->cache_key);
     }
-    m_device.UploadBuffer(*m_bounds_ranges, 0, ranges.data(), uint32_t(ranges.size() * 4));
+    {
+        Rhi::ScopedMarker marker(m_device, "Static geometry cache: ranges");
+        m_device.UploadBuffer(*m_bounds_ranges, 0, ranges.data(), uint32_t(ranges.size() * 4));
+    }
     const uint32_t constants[4] = {uint32_t(read.draws.size()), 0, 0, 0};
     Rhi::ComputeBindings bind;
     bind.constants = constants;
@@ -2123,17 +2245,26 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
     for (int i = 0; i < 3; i++)
         m_last_eye[i] = scene.camera.eye[i];
 
-    // The frame's draws that are their identity's only one (not instances of a shared mesh).
+    // The frame's draws, each by its cache key (CapturedDraw::cache_key: a shared mesh's
+    // placements by their order); the opaque ones can be kept.
     std::unordered_map<uint64_t, uint32_t> counts;
     for (const CapturedDraw& d : scene.draws)
         counts[d.identity]++;
-    std::vector<const CapturedDraw*> own;
+    std::vector<const CapturedDraw*> own, bounded;
     for (const CapturedDraw& d : scene.draws)
-        if (counts[d.identity] == 1 && !d.alpha_test && d.vertex_count >= 3)
+    {
+        if (d.vertex_count < 3)
+            continue;
+        if (!d.alpha_test)
             own.push_back(&d);
-        else if (counts[d.identity] > 1)
+        if (counts[d.identity] > 1)
             m_cache_shared++;
+        bounded.push_back(&d); // their bounds also find the sky (Track::sky)
+    }
 
+    const float far_plane = FarPlane(scene.camera);
+    float around_best = 0.0f, around_second = 0.0f;
+    uint64_t around_best_id = 0;
     // Bounds back from the GPU: still or moved.
     while (!m_bounds_reads.empty())
     {
@@ -2160,12 +2291,30 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
             t.near = true;
             for (int k = 0; k < 3; k++)
                 t.near = t.near && std::max(std::abs(v[k]), std::abs(v[4 + k])) < kNearUnits;
+            // Around the eye (the titles' worlds are y up; a dome's bottom may be near the eye):
+            // how far it reaches on its nearest side, sides and above (sky domes, below).
+            t.sky = false;
+            if (v[1] < 0.0f)
+            {
+                const float reach = std::min({-v[0], v[4], -v[2], v[6], v[5]});
+                if (reach > around_best)
+                    around_second = around_best, around_best = reach, around_best_id = r.draws[i];
+                else if (reach > around_second)
+                    around_second = reach;
+            }
             if (auto it = m_cached.find(r.draws[i]); it != m_cached.end() && !SameBounds(it->second.bounds, b))
             {
                 m_cache_moved++;
                 DropCached(it);
             }
         }
+        // The sky dome: the draw around the eye that reaches farthest, at least a fiftieth of
+        // the far plane and twice as far as any other around the eye (a level's terrain, the
+        // arena around the player, reach less). Measured: Sneak King's dome 20,000 units (far
+        // plane 499,000; the forest and ground under 4,400), Big Bumpin's over 5,000 (25,000).
+        if (around_best > 0.02f * far_plane && around_best > 2.0f * around_second && far_plane > 0.0f)
+            m_tracks[around_best_id].sky = true;
+        around_best = around_second = 0.0f;
         m_bounds_reads.erase(m_bounds_reads.begin());
     }
     if ((now % 600) == 0)
@@ -2176,7 +2325,7 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
     std::vector<const CapturedDraw*> fresh;
     for (const CapturedDraw* d : own)
     {
-        if (auto it = m_cached.find(d->identity); it != m_cached.end())
+        if (auto it = m_cached.find(d->cache_key); it != m_cached.end())
         {
             it->second.last_seen = now;
             it->second.missing = 0;
@@ -2184,7 +2333,7 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
                 m_chunks[it->second.chunk]->last_seen = now;
             continue;
         }
-        const auto t = m_tracks.find(d->identity);
+        const auto t = m_tracks.find(d->cache_key);
         if (t == m_tracks.end() || t->second.stable < kStaticFrames || t->second.frame + 8 < now || t->second.dropped >= kMaxDrops)
             continue;
         if (t->second.near)
@@ -2194,7 +2343,7 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
         }
         fresh.push_back(d);
     }
-    RequestBounds(scene, own);
+    RequestBounds(scene, bounded);
     if (!fresh.empty())
         MakeChunk(scene, fresh);
 
@@ -2286,12 +2435,28 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
     }
     if ((now % 600) == 1)
     {
+        size_t stable = 0, tracked = 0, kept = 0;
+        for (const CapturedDraw* d : own)
+        {
+            if (const auto t = m_tracks.find(d->cache_key); t != m_tracks.end())
+                tracked++, stable += t->second.stable >= kStaticFrames ? 1 : 0;
+            kept += m_cached.count(d->cache_key);
+        }
+        size_t skies = 0;
+        for (const CapturedDraw* d : bounded)
+            if (const auto t = m_tracks.find(d->cache_key); t != m_tracks.end() && t->second.sky)
+                skies++;
+        LOG_RT(INFO,
+               "Static cache: this frame %zu draws, %zu opaque, %zu with bounds back, %zu still for %u frames, %zu kept (hit rate "
+               "%.0f%%); %zu sky domes (far plane %.0f)",
+               scene.draws.size(), own.size(), tracked, stable, kStaticFrames, kept, own.empty() ? 0.0 : 100.0 * double(kept) / double(own.size()),
+               skies, far_plane);
         size_t chunks = 0;
         for (const std::unique_ptr<Chunk>& c : m_chunks)
             chunks += c != nullptr ? 1 : 0;
         LOG_RT(INFO,
-               "Static cache: %zu draws kept in %zu chunks, %.1f MB; dropped %llu moved, %llu missing in view; not kept: %llu "
-               "draws of shared meshes, %llu near the eye",
+               "Static cache: %zu draws kept in %zu chunks, %.1f MB; dropped %llu moved, %llu missing in view; %llu placements "
+               "of shared meshes seen; not kept: %llu near the eye",
                m_cached.size(), chunks, double(m_cache_bytes) / (1 << 20), static_cast<unsigned long long>(m_cache_moved),
                static_cast<unsigned long long>(m_cache_missing), static_cast<unsigned long long>(m_cache_shared),
                static_cast<unsigned long long>(m_cache_near));
@@ -2332,7 +2497,7 @@ void RtScene::MakeChunk(const CapturedScene& scene, const std::vector<const Capt
         g.offset = at * Rhi::kCapturedVertexBytes;
         g.vertex_count = d->vertex_count;
         list.push_back(g);
-        chunk->draws.push_back(d->identity);
+        chunk->draws.push_back(d->cache_key);
         at += d->vertex_count;
     }
     bool built = false;
@@ -2350,8 +2515,8 @@ void RtScene::MakeChunk(const CapturedScene& scene, const std::vector<const Capt
         c.first_vertex = at;
         c.vertex_count = d->vertex_count;
         c.last_seen = m_frames + 1;
-        c.bounds = m_tracks[d->identity].bounds;
-        m_cached[d->identity] = c;
+        c.bounds = m_tracks[d->cache_key].bounds;
+        m_cached[d->cache_key] = c;
         at += d->vertex_count;
     }
     chunk->last_seen = m_frames + 1;
@@ -2428,7 +2593,10 @@ void RtScene::BuildHitTable(const CapturedScene& scene)
     if (m_hit_table == nullptr || data.empty())
         m_hit_draws = 0;
     else
+    {
+        Rhi::ScopedMarker marker(m_device, "RT: hit table");
         m_device.UploadBuffer(*m_hit_table, 0, data.data(), bytes);
+    }
 }
 
 bool RtScene::ReflectionBindings(const ReflectionQuery& query, Rhi::RasterRayBindings& bindings)
@@ -2518,7 +2686,10 @@ Rhi::Texture* RtScene::DrawDebugView(const CapturedScene& scene)
     if (m_view_data == nullptr)
         return nullptr;
     if (!data.empty())
+    {
+        Rhi::ScopedMarker marker(m_device, "Ray tracing debug view: lights");
         m_device.UploadBuffer(*m_view_data, 0, data.data(), uint32_t(data.size() * 4));
+    }
 
     ViewConstants c{};
     std::memcpy(c.clip_to_world, scene.clip_to_world, sizeof(c.clip_to_world));
@@ -2530,6 +2701,14 @@ Rhi::Texture* RtScene::DrawDebugView(const CapturedScene& scene)
     // view_to_clip row 2 is (0, 0, a, b): depth = a + b / z, 0 at the near plane z = -b / a.
     const float a = scene.camera.view_to_clip[10], b = scene.camera.view_to_clip[11];
     c.near_plane = a != 0.0f ? -b / a : 1.0f;
+    c.far_plane = FarPlane(scene.camera);
+    c.pad = 0.0f;
+    for (const Video::SceneLight& l : scene.lights)
+        if (l.type == Video::SceneLight::Type::Directional)
+        {
+            c.sun[0] = l.direction[0], c.sun[1] = l.direction[1], c.sun[2] = l.direction[2], c.sun[3] = 1.0f;
+            break;
+        }
     Rhi::ComputeBindings bind;
     bind.constants = &c;
     bind.constants_size = sizeof(c);
@@ -2624,12 +2803,24 @@ Rhi::Texture* RtScene::RunTrace(TracePass& pass, const char* name, const char* s
 
 Rhi::Texture* RtScene::TraceShadows(const TraceQuery& query)
 {
-    if (query.light.inv_radius <= 0.0f)
+    const bool directional = query.light.type == Video::SceneLight::Type::Directional;
+    if (query.light.inv_radius <= 0.0f && !directional)
         return nullptr;
     float params[4];
-    for (int i = 0; i < 3; i++)
-        params[i] = float(double(query.light.position[i]) - m_built_eye[i]);
-    params[3] = query.light.inv_radius;
+    if (directional)
+    {
+        // The sun: a point kSunDistance back along its way (the sky dome is not in the
+        // structures); w -1 marks it (the shaders leave surfaces facing away unshadowed).
+        for (int i = 0; i < 3; i++)
+            params[i] = -query.light.direction[i] * kSunDistance;
+        params[3] = -1.0f;
+    }
+    else
+    {
+        for (int i = 0; i < 3; i++)
+            params[i] = float(double(query.light.position[i]) - m_built_eye[i]);
+        params[3] = query.light.inv_radius;
+    }
     if (query.soft && m_soft_radius > 0.0f && !m_sigma_failed)
         if (Rhi::Texture* mask = TraceSoftShadows(query, params))
             return mask;
@@ -3525,7 +3716,10 @@ Rhi::Texture* RtScene::TraceSoftShadows(const TraceQuery& query, const float (&p
     frame.rect_height = c.trace.rect[3] - c.trace.rect[1];
     for (int i = 0; i < 4; i++)
         c.view_z[i] = float(rows[8 + i]);
-    c.soft[0] = m_soft_radius;
+    // The sun is a disc of its angular radius (0.27 degrees) at kSunDistance.
+    c.soft[0] = query.light.type == Video::SceneLight::Type::Directional ? kSunDistance * 0.0047f
+                : query.light_radius > 0.0f                              ? query.light_radius
+                                                                         : m_soft_radius;
     c.soft[1] = NrdDenoiser::kOutside;
     Rhi::ComputeBindings bind;
     bind.constants = &c;

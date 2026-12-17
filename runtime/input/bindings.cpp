@@ -87,6 +87,16 @@ namespace
                     LOG_INPUT(WARN, "%s:%d: SprintMode must be hold or toggle", source, number);
                 continue;
             }
+            if (_stricmp(name.c_str(), "SneakMode") == 0)
+            {
+                if (_stricmp(value.c_str(), "hold") == 0)
+                    b.sneak_toggle = false;
+                else if (_stricmp(value.c_str(), "toggle") == 0)
+                    b.sneak_toggle = true;
+                else
+                    LOG_INPUT(WARN, "%s:%d: SneakMode must be hold or toggle", source, number);
+                continue;
+            }
             if (_stricmp(name.c_str(), "ButtonPrompts") == 0)
             {
                 if (_stricmp(value.c_str(), "auto") == 0)

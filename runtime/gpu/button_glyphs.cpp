@@ -414,7 +414,7 @@ bool ButtonGlyphs::Load(const std::filesystem::path& package)
     std::string error;
     if (file.empty() || !ReadPackage(file, files, error))
     {
-        LOG_GPU(WARN, "Button prompts: %s could not be read (%s); the Xbox prompts stay", package.string().c_str(),
+        LOG_GPU(WARN, "Button prompts: %s could not be read (%s); only the prompts listed in button_glyphs.cpp are replaced", package.string().c_str(),
                 file.empty() ? "no file" : error.c_str());
         return false;
     }
@@ -474,6 +474,151 @@ ButtonGlyphs::Image ButtonGlyphs::Generate(Kind kind, uint32_t width, uint32_t h
     else
         Ball(c, kind);
     return {width, height, ToTexels(c)};
+}
+
+namespace
+{
+    // How each game draws its prompt balls.
+    enum class Style
+    {
+        BigBumpin,  // 64 x 64: a glossy ball filling the texture, black rim, black-outlined letter
+        SneakKing,  // 64 x 64: a 42-pixel glossy ball with two highlight dots, embossed letter
+        Pocketbike  // 32 x 32: a flat ball, black rim, white letter
+    };
+    struct Known
+    {
+        uint64_t identity; // MaterialOverrides::Identity of the upload (the --dump-textures name)
+        uint32_t width, height;
+        ButtonGlyphs::Kind kind;
+        Style style;
+    };
+    constexpr Known kKnown[] = {
+        {0x617EE7FFDC2A476Full, 64, 64, ButtonGlyphs::Kind::FaceA, Style::BigBumpin},  // DXT3
+        {0x4FD9B68F70F421AEull, 64, 64, ButtonGlyphs::Kind::FaceB, Style::BigBumpin},  // DXT3
+        {0x3045F5830DF861DEull, 64, 64, ButtonGlyphs::Kind::FaceX, Style::BigBumpin},  // DXT3
+        {0x3CA1BEA9CD7F4138ull, 64, 64, ButtonGlyphs::Kind::FaceA, Style::SneakKing},  // DXT3
+        {0xCEDA16F531DD7EBCull, 64, 64, ButtonGlyphs::Kind::FaceB, Style::SneakKing},  // DXT3
+        {0xB32AB032281C803Full, 32, 32, ButtonGlyphs::Kind::FaceA, Style::Pocketbike}, // DXT5
+        {0x8B168E0B14DF72F9ull, 32, 32, ButtonGlyphs::Kind::FaceB, Style::Pocketbike}, // DXT5
+    };
+    const Known* FindKnown(uint64_t identity, uint32_t width, uint32_t height)
+    {
+        for (const Known& k : kKnown)
+            if (k.identity == identity && k.width == width && k.height == height)
+                return &k;
+        return nullptr;
+    }
+
+    // Distance (pixels) to the symbol's centre line: centre c, ball radius r.
+    float SymbolDistance(ButtonGlyphs::Kind kind, V2 p, V2 c, float r)
+    {
+        switch (kind)
+        {
+        case ButtonGlyphs::Kind::FaceA: // cross
+        {
+            const float s = 0.40f * r;
+            return std::min(SegmentDistance(p, {c.x - s, c.y - s}, {c.x + s, c.y + s}),
+                            SegmentDistance(p, {c.x - s, c.y + s}, {c.x + s, c.y - s}));
+        }
+        case ButtonGlyphs::Kind::FaceB: // circle
+        case ButtonGlyphs::Kind::HaloB:
+            return std::fabs(std::hypot(p.x - c.x, p.y - c.y) - 0.42f * r);
+        case ButtonGlyphs::Kind::FaceX: // square
+        case ButtonGlyphs::Kind::HaloX:
+        {
+            const float s = 0.38f * r;
+            const V2 a{c.x - s, c.y - s}, b{c.x + s, c.y - s}, d{c.x + s, c.y + s}, e{c.x - s, c.y + s};
+            return std::min({SegmentDistance(p, a, b), SegmentDistance(p, b, d), SegmentDistance(p, d, e), SegmentDistance(p, e, a)});
+        }
+        default: // triangle
+        {
+            const float s = 0.50f * r, dy = 0.08f * r;
+            const V2 t{c.x, c.y - s + dy}, l{c.x - 0.866f * s, c.y + 0.5f * s + dy}, rr{c.x + 0.866f * s, c.y + 0.5f * s + dy};
+            return std::min({SegmentDistance(p, t, l), SegmentDistance(p, l, rr), SegmentDistance(p, rr, t)});
+        }
+        }
+    }
+
+    // A ball drawn from nothing: graphite (dark, as the PlayStation pads' face buttons), the
+    // game's rim and gloss, and the symbol in its colour.
+    Canvas DrawBall(ButtonGlyphs::Kind kind, Style style, uint32_t w, uint32_t h)
+    {
+        Canvas c{w, h, std::vector<Px>(size_t(w) * h)};
+        const V2 centre{w / 2.0f, h / 2.0f};
+        const float radius = style == Style::SneakKing ? 21.0f : w / 2.0f - 0.5f;
+        const float rim = style == Style::Pocketbike ? 1.4f : style == Style::SneakKing ? 1.5f : 2.2f;
+        const bool gloss = style != Style::Pocketbike;
+        for (int y = 0; y < int(h); y++)
+            for (int x = 0; x < int(w); x++)
+            {
+                float cover = 0, body = 0;
+                for (int sy = 0; sy < 4; sy++)
+                    for (int sx = 0; sx < 4; sx++)
+                    {
+                        const float d = std::hypot(x + (sx + 0.5f) / 4.0f - centre.x, y + (sy + 0.5f) / 4.0f - centre.y);
+                        cover += d < radius ? 1.0f : 0.0f;
+                        body += d < radius - rim ? 1.0f : 0.0f;
+                    }
+                cover /= 16.0f, body /= 16.0f;
+                if (cover <= 0.0f)
+                    continue;
+                // Body tone: lit from the top left, darker towards the bottom right.
+                const float u = (x + 0.5f - centre.x) / radius, v = (y + 0.5f - centre.y) / radius;
+                float tone = 0.22f;
+                if (gloss)
+                {
+                    tone = 0.30f - 0.14f * (0.6f * v + 0.4f * u);
+                    const float spec = std::exp(-((u + 0.30f) * (u + 0.30f) / 0.10f + (v + 0.45f) * (v + 0.45f) / 0.035f));
+                    tone += 0.45f * spec;
+                    if (style == Style::SneakKing)
+                        for (const V2 dot : {V2{0.45f, 0.38f}, V2{0.22f, 0.62f}})
+                            tone += 0.75f * std::exp(-((u - dot.x) * (u - dot.x) + (v - dot.y) * (v - dot.y)) / 0.006f);
+                }
+                Px& p = c.at(x, y);
+                const float t = std::clamp(tone, 0.0f, 1.0f) * body;
+                p = {t, t, t * 1.04f, cover};
+            }
+        Px colour = SymbolColour(kind);
+        const float half_width = (style == Style::Pocketbike ? 0.12f : 0.10f) * radius;
+        const float outline = style == Style::BigBumpin ? 0.07f * radius : 0.0f;
+        Stroke(c, [&](V2 p) { return SymbolDistance(kind, p, centre, radius); }, half_width, outline, colour, centre, radius - rim);
+        return c;
+    }
+} // namespace
+
+bool ButtonGlyphs::MatchKnown(uint64_t identity, uint32_t width, uint32_t height, Kind& kind)
+{
+    const ::Known* k = FindKnown(identity, width, height);
+    if (k == nullptr)
+        return false;
+    kind = k->kind;
+    return true;
+}
+
+ButtonGlyphs::Image ButtonGlyphs::DrawKnown(uint64_t identity, Kind kind, uint32_t width, uint32_t height)
+{
+    const ::Known* k = FindKnown(identity, width, height);
+    return {width, height, ToTexels(DrawBall(kind, k != nullptr ? k->style : Style::BigBumpin, width, height))};
+}
+
+const MaterialOverrides::Image& ButtonGlyphs::Known(uint64_t identity, Kind kind, uint32_t width, uint32_t height)
+{
+    auto it = m_known.find(identity);
+    if (it == m_known.end())
+    {
+        Image made = DrawKnown(identity, kind, width, height);
+        for (size_t i = 0; i < made.texels.size(); i += 4)
+            std::swap(made.texels[i], made.texels[i + 2]); // B, G, R, A -> R, G, B, A
+        MaterialOverrides::Image image;
+        image.format = Rhi::Format::R8G8B8A8_UNORM;
+        image.width = width, image.height = height;
+        image.row_pitch = width * 4;
+        image.data = std::move(made.texels);
+        it = m_known.emplace(identity, std::move(image)).first;
+        LOG_GPU(INFO, "Button prompts: PlayStation %s drawn (%ux%u, %s)", Name(kind), width, height,
+                MaterialOverrides::IdentityText(identity).c_str());
+    }
+    return it->second;
 }
 
 const char* ButtonGlyphs::Name(Kind kind)

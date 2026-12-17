@@ -146,6 +146,21 @@ int main()
         const uint8_t* ring = &circle.texels[(20 * 40 + 13) * 4]; // radius 0.42 R left of the middle
         Expect(ring[2] > ring[0] + 60, "ball: the circle in red");
     }
+    {
+        // The prompts of Big Bumpin', Sneak King and Pocketbike Racer (drawn from nothing).
+        ButtonGlyphs::Kind kind;
+        Expect(ButtonGlyphs::MatchKnown(0x617EE7FFDC2A476Full, 64, 64, kind) && kind == ButtonGlyphs::Kind::FaceA, "known: Big Bumpin' A");
+        Expect(!ButtonGlyphs::MatchKnown(0x617EE7FFDC2A476Full, 32, 32, kind), "known: size checked");
+        Expect(ButtonGlyphs::MatchKnown(0x8B168E0B14DF72F9ull, 32, 32, kind) && kind == ButtonGlyphs::Kind::FaceB, "known: Pocketbike Racer B");
+        const ButtonGlyphs::Image a = ButtonGlyphs::DrawKnown(0x617EE7FFDC2A476Full, ButtonGlyphs::Kind::FaceA, 64, 64);
+        Expect(a.texels.size() == 64 * 64 * 4 && a.texels[3] == 0, "known: transparent corner");
+        const uint8_t* arm = &a.texels[(20 * 64 + 20) * 4]; // up and left of the middle, on the cross
+        Expect(arm[0] > arm[2] + 60 && arm[3] == 255, "known: the cross in blue");
+        const ButtonGlyphs::Image sk = ButtonGlyphs::DrawKnown(0xCEDA16F531DD7EBCull, ButtonGlyphs::Kind::FaceB, 64, 64);
+        Expect(sk.texels[(32 * 64 + 6) * 4 + 3] == 0, "known: Sneak King's ball is 21 pixels across the middle");
+        const uint8_t* ring = &sk.texels[(32 * 64 + 23) * 4]; // 0.42 R left of the middle
+        Expect(ring[2] > ring[0] + 60, "known: the circle in red");
+    }
     if (const char* preview = std::getenv("BK_GLYPH_PREVIEW"))
     {
         const std::string s = preview;

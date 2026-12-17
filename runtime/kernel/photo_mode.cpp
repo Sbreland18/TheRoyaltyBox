@@ -26,9 +26,17 @@ namespace
     std::mutex g_mutex;
     std::atomic<bool> g_active{false};
     State g_state = State::Off;
+    // A title hooks the free camera by calling ResolveCamera from its camera setup (every
+    // frame, Photo Mode or not). Without one Photo Mode still freezes the world, pauses the
+    // audio and hides the HUD or adds depth of field, with the player's view: the free camera
+    // and field of view say so in the log instead.
+    std::atomic<bool> g_camera_hooked{false};
+    bool g_fixed_view = false;   // this Photo Mode has no free camera (no hook)
+    bool g_fixed_logged = false; // the controls' "not hooked" line, once a Photo Mode
     float g_player_eye[3] = {}; // the frozen player view the free camera started from
     float g_player_q[4] = {0, 0, 0, 1};
     float g_eye[3] = {};
+    float g_frame_eye[3] = {}; // the title's own eye for this frame's main view
     float g_yaw = 0, g_pitch = 0, g_roll = 0; // radians
     float g_start_yaw = 0, g_start_pitch = 0, g_start_roll = 0;
     float g_fov_scale = 1;
@@ -160,10 +168,16 @@ namespace Port::Photo
                 LOG_PATCH(INFO, "Photo Mode: not in a menu");
                 return;
             }
-            g_state = State::Entering;
+            g_fixed_view = !g_camera_hooked.load(std::memory_order_relaxed);
+            g_fixed_logged = false;
+            g_state = g_fixed_view ? State::On : State::Entering;
             g_active = true;
             Kernel::SetClocksStopped(true);
-            LOG_PATCH(INFO, "Photo Mode: on (world frozen)");
+            if (g_fixed_view)
+                LOG_PATCH(INFO, "Photo Mode: on (world frozen, audio paused); this game's camera is not hooked yet, so the view "
+                                "stays the player's (no free camera or field of view; HUD and depth of field work)");
+            else
+                LOG_PATCH(INFO, "Photo Mode: on (world frozen)");
         }
         else
         {
@@ -184,35 +198,47 @@ namespace Port::Photo
         std::lock_guard lock(g_mutex);
         if (g_state != State::On)
             return;
-        if (c.reset)
+        if (g_fixed_view)
+        {
+            if (!g_fixed_logged && (c.move[0] != 0 || c.move[1] != 0 || c.move[2] != 0 || c.turn[0] != 0 || c.turn[1] != 0 ||
+                                    c.roll != 0 || c.zoom != 0))
+            {
+                g_fixed_logged = true;
+                LOG_PATCH(INFO, "Photo Mode: the free camera and field of view are not hooked in this game yet; the view stays the player's");
+            }
+        }
+        else if (c.reset)
         {
             for (int i = 0; i < 3; i++)
                 g_eye[i] = g_player_eye[i];
             g_yaw = g_start_yaw, g_pitch = g_start_pitch, g_roll = g_start_roll;
             g_fov_scale = 1;
         }
-        // Turning slows down as the view narrows.
-        const float zoom = std::min(1.0f, g_fov_scale);
-        g_yaw += c.turn[0] * kDegrees * zoom;
-        g_pitch = std::clamp(g_pitch + c.turn[1] * kDegrees * zoom, -89.0f * kDegrees, 89.0f * kDegrees);
-        g_roll += c.roll * kRollSpeed * kDegrees * seconds;
-        if (c.zoom != 0)
-            g_fov_scale = std::clamp(g_fov_scale * std::pow(kZoomStep, -c.zoom), kMinFovScale, kMaxFovScale);
-        float right[3], up[3], forward[3];
-        Axes(g_yaw, g_pitch, g_roll, right, up, forward);
-        const float step = kSpeed * c.speed * seconds;
-        float offset = 0;
-        for (int i = 0; i < 3; i++)
+        if (!g_fixed_view)
         {
-            g_eye[i] += (right[i] * c.move[0] + up[i] * c.move[1] + forward[i] * c.move[2]) * step;
-            offset += (g_eye[i] - g_player_eye[i]) * (g_eye[i] - g_player_eye[i]);
-        }
-        // Kept near the player: the world is only streamed (and simulated) around them.
-        if (offset > kMaxDistance * kMaxDistance)
-        {
-            const float k = kMaxDistance / std::sqrt(offset);
+            // Turning slows down as the view narrows.
+            const float zoom = std::min(1.0f, g_fov_scale);
+            g_yaw += c.turn[0] * kDegrees * zoom;
+            g_pitch = std::clamp(g_pitch + c.turn[1] * kDegrees * zoom, -89.0f * kDegrees, 89.0f * kDegrees);
+            g_roll += c.roll * kRollSpeed * kDegrees * seconds;
+            if (c.zoom != 0)
+                g_fov_scale = std::clamp(g_fov_scale * std::pow(kZoomStep, -c.zoom), kMinFovScale, kMaxFovScale);
+            float right[3], up[3], forward[3];
+            Axes(g_yaw, g_pitch, g_roll, right, up, forward);
+            const float step = kSpeed * c.speed * seconds;
+            float offset = 0;
             for (int i = 0; i < 3; i++)
-                g_eye[i] = g_player_eye[i] + (g_eye[i] - g_player_eye[i]) * k;
+            {
+                g_eye[i] += (right[i] * c.move[0] + up[i] * c.move[1] + forward[i] * c.move[2]) * step;
+                offset += (g_eye[i] - g_player_eye[i]) * (g_eye[i] - g_player_eye[i]);
+            }
+            // Kept near the player: the world is only streamed (and simulated) around them.
+            if (offset > kMaxDistance * kMaxDistance)
+            {
+                const float k = kMaxDistance / std::sqrt(offset);
+                for (int i = 0; i < 3; i++)
+                    g_eye[i] = g_player_eye[i] + (g_eye[i] - g_player_eye[i]) * k;
+            }
         }
         if (c.toggle_hud)
         {
@@ -230,6 +256,7 @@ namespace Port::Photo
 
     bool ResolveCamera(bool main, float eye[3], float q[4], float* fov_scale)
     {
+        g_camera_hooked.store(true, std::memory_order_relaxed);
         if (!Active())
             return false;
         std::lock_guard lock(g_mutex);
@@ -238,22 +265,62 @@ namespace Port::Photo
             if (!main)
                 return false;
             Start(eye, q);
+            for (int i = 0; i < 3; i++)
+                g_frame_eye[i] = eye[i];
             g_state = State::On;
         }
         if (g_state != State::On)
             return false;
-        // The player's frozen view (the main view and the passes that share its eye).
-        float d = 0;
-        for (int i = 0; i < 3; i++)
-            d = std::max(d, std::fabs(eye[i] - g_player_eye[i]));
-        if (d > kMatch)
-            return false;
+        // The frame's main view is always the free camera's (a title may still move its own
+        // camera a little while frozen); the passes that share its eye follow it.
+        if (main)
+            for (int i = 0; i < 3; i++)
+                g_frame_eye[i] = eye[i];
+        else
+        {
+            float d = 0;
+            for (int i = 0; i < 3; i++)
+                d = std::max(d, std::fabs(eye[i] - g_frame_eye[i]));
+            if (d > kMatch)
+                return false;
+        }
         float right[3], up[3], forward[3];
         Axes(g_yaw, g_pitch, g_roll, right, up, forward);
         ToQuaternion(right, up, forward, q);
         for (int i = 0; i < 3; i++)
             eye[i] = g_eye[i];
         *fov_scale = g_fov_scale;
+        return true;
+    }
+
+    bool ResolveRowView(bool main, float view[16], float* fov_scale)
+    {
+        g_camera_hooked.store(true, std::memory_order_relaxed);
+        if (!Active())
+            return false;
+        float right[3], up[3], forward[3], eye[3], q[4];
+        for (int k = 0; k < 3; k++)
+        {
+            right[k] = view[k * 4 + 0];
+            up[k] = view[k * 4 + 1];
+            forward[k] = view[k * 4 + 2];
+        }
+        // eye * R + t = 0: eye = -t * R^T.
+        for (int j = 0; j < 3; j++)
+            eye[j] = -(view[12] * view[j * 4 + 0] + view[13] * view[j * 4 + 1] + view[14] * view[j * 4 + 2]);
+        ToQuaternion(right, up, forward, q);
+        if (!ResolveCamera(main, eye, q, fov_scale))
+            return false;
+        FromQuaternion(q, right, up, forward);
+        const float* axes[3] = {right, up, forward};
+        for (int c = 0; c < 3; c++)
+        {
+            for (int k = 0; k < 3; k++)
+                view[k * 4 + c] = axes[c][k];
+            view[12 + c] = -(eye[0] * axes[c][0] + eye[1] * axes[c][1] + eye[2] * axes[c][2]);
+        }
+        view[3] = view[7] = view[11] = 0.0f;
+        view[15] = 1.0f;
         return true;
     }
 

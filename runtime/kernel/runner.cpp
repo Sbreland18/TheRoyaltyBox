@@ -6,7 +6,7 @@
 // Options: [path\to\default_unpacked.xex] [--log boot.log] [--timeout seconds] [--trace]
 //          [--game-dir source/extracted] [--save-dir dir] [--mods-dir dir] [--watch hexaddr] [--dump [*]hexaddr[+off][:count]]...
 //          [--trace-call hexaddr]... [--trace-lr hexaddr]... [--trace-lr-unique] [--exit-after-swaps N] [--exit-on-open text]
-//          [--press BUTTON[+BUTTON]@seconds[:hold]]... (debug input script, kernel_input.cpp)
+//          [--press [PLAYER:]BUTTON[+BUTTON]@seconds[:hold]]... (debug input script, kernel_input.cpp)
 //          [--mouse DX,DY@seconds[:over]]... (debug mouse motion in counts, kernel_input.cpp)
 //          [--record-input FILE] [--replay-input FILE] (user 0's pad and look turns, kernel_input.cpp)
 //          [--check-audio START:SECONDS[:WAV]] (measure the game's audio output, kernel_audio.cpp)

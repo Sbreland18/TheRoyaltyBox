@@ -28,17 +28,19 @@ namespace Port
         std::atomic<uint32_t> g_generation{0};              // ConfigGeneration
         std::atomic<int> g_borderless_request{-1};         // -1 none, else 0 / 1
         std::atomic<bool> g_menu_active{false};
+        std::atomic<uint32_t> g_pillarboxed_picture{0}; // SetPillarboxedPicture: width << 16 | height
         std::mutex g_hdr_mutex;
         HdrDisplay g_hdr_display;
         FrameGenSupport g_frame_gen_support; // under g_hdr_mutex
         std::atomic<bool> g_hdr_calibrating{false};
         std::atomic<int> g_prompt_set{0};
 
-        constexpr char kDefaultFile[] = R"(# Condemned 2 PC port graphics and frame-rate options. Edit and restart the game, or change them
+        constexpr char kDefaultFile[] = R"(# )" BK_GAME_TITLE R"( PC port graphics and frame-rate options. Edit and restart the game, or change them
 # in the game: Options > PC Settings (saved here).
 
-# on: the game presents each frame as soon as it is drawn, instead of at the display's 60 Hz
-# vertical blank (the Xbox 360's pacing). The game's clock follows real time either way.
+# on: the game draws and presents frames as fast as it can (or up to FrameRateLimit) instead of
+# at its Xbox 360 pacing (30 fps in Big Bumpin' and Sneak King, the display's 60 Hz vertical
+# blank in Pocketbike Racer). The games step by measured time, so they play at the same speed.
 UnlockFrameRate = on
 
 # Frame-rate cap with UnlockFrameRate = on (0 = none).
@@ -105,9 +107,9 @@ PerformanceOverlay = off
 AchievementPopups = on
 AchievementPosition = bottom_center
 AchievementSound = on
-# A PC Settings entry in the game's Options menu, in the row the Xbox 360 used to choose a storage
-# device: it opens the port's settings (display, graphics, effects, audio, controls with key
-# bindings, achievements), saved to this file, bindings.ini and audio.ini. off: the original row.
+# A PC SETTINGS entry in the game's Options and pause menus: it opens the port's settings
+# (display, graphics, effects, audio, controls with key bindings, achievements), saved to this
+# file, bindings.ini and audio.ini; F10 or Back+Start open them too. off: the original menus.
 PcSettingsInOptions = on
 # An Achievements entry in the pause menu (Start), in the row the game keeps for PCs: it opens the
 # achievement list; closing the list returns to the menu. off: the pause menu as on the Xbox 360.
@@ -151,6 +153,10 @@ RtNrd = on
 # hard shadows, as the game's own.
 RtSoftShadows = on
 RtLightRadius = 2
+# For RtShadows in Big Bumpin', Sneak King and Pocketbike Racer: how much of a surface's light the
+# sun's shadow takes away, 10-100 (percent). auto: the sun's share of the light in the game's own
+# lighting constants (sun against ambient), a weak moon at night.
+RtSunShadowStrength = auto
 # For RtGi with RtRestir and Upscaler = dlss (GeForce RTX): DLSS Ray Reconstruction denoises the
 # bounce light as it upscales, in place of NRD.
 RtRayReconstruction = on
@@ -492,6 +498,19 @@ Preset = custom
                     if (ok)
                         c.rt_light_radius = v;
                 }
+                else if (Is(name, "RtSunShadowStrength"))
+                {
+                    char* end = nullptr;
+                    const float v = strtof(value.c_str(), &end);
+                    if (_stricmp(value.c_str(), "auto") == 0)
+                        ok = true, c.rt_sun_shadow_strength = -1.0f;
+                    else
+                    {
+                        ok = end != value.c_str() && *end == 0 && v >= 10.0f && v <= 100.0f;
+                        if (ok)
+                            c.rt_sun_shadow_strength = v / 100.0f;
+                    }
+                }
                 else if (Is(name, "AgilitySdk"))
                     ok = ParseBool(value, c.agility_sdk);
                 else if (Is(name, "MaskBuffers"))
@@ -707,8 +726,8 @@ Preset = custom
         if (g_focused.exchange(focused) != focused)
             LOG_PATCH(INFO, "Window %s", focused ? "focused" : "unfocused");
         // PauseOnFocusLoss: stop the game's clocks and hold its frames (game_pause.h,
-        // patches/frame_rate.cpp) until the window is back; off: run on, capped at
-        // BackgroundFrameRate by the frame limiter.
+        // patches/blitzware_common/frame_pacing.h) until the window is back; off: run on, capped at
+        // BackgroundFrameRate by the frame pacing there.
         Kernel::SetGamePaused(!WindowFocused() && Config::Get().pause_on_focus_loss);
     }
 
@@ -943,6 +962,18 @@ Preset = custom
     bool MenuActive()
     {
         return g_menu_active.load();
+    }
+
+    void SetPillarboxedPicture(unsigned width, unsigned height)
+    {
+        g_pillarboxed_picture = (std::min(width, 0xFFFFu) << 16) | std::min(height, 0xFFFFu);
+    }
+
+    void PillarboxedPicture(unsigned& width, unsigned& height)
+    {
+        const uint32_t v = g_pillarboxed_picture.load(std::memory_order_relaxed);
+        width = v >> 16;
+        height = v & 0xFFFF;
     }
 
     void SetHdrDisplay(const HdrDisplay& hdr)

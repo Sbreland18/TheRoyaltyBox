@@ -16,6 +16,8 @@
 //                      structures and present a traced view of them instead of the frame
 //                      (runtime/rt/rt_scene.h): normals, depth, draws, lights, cache or behind;
 //                      nrc: the Neural Radiance Cache's light (with RtPathTracing and RtNrc)
+//                      sun: what the first directional light's shadow ray meets (the draws
+//                      view's colours for blockers, grey where lit)
 //   --no-streamline    do not load NVIDIA Streamline (DLSS) on an NVIDIA GPU
 //   --jitter           jitter the 3D scene as for a temporal upscaler, without one (to check the
 //                      jitter's cancellation with --scene-view reprojection)
@@ -44,7 +46,8 @@
 //                      Right:FX:FY@S clicks the right button there; Wheel:N@S turns the wheel
 //                      N steps (positive: up);
 //                      Pad:BUTTON@S holds a controller button (A B X Y LB RB Up Down Left Right
-//                      Start Back LS RS) on user 0 for 150 ms, as a real gamepad would;
+//                      Start Back LS RS; BUTTON+BUTTON: together) on user 0 for 150 ms, as a
+//                      real gamepad would;
 //                      Hold:NAME:SECONDS@S holds a key (SDL name) or a mouse button (Mouse
 //                      Left / Right / Middle) for SECONDS, through the bindings as the keyboard
 //                      and mouse would; Move:DX:DY@S moves the captured mouse by DX, DY counts
@@ -60,6 +63,8 @@
 
 #include "process_exit.h"
 #include "achievement_list.h"
+#include "pc_settings.h"
+#include "photo_mode.h"
 #include "achievements.h"
 #include "audio_sink.h"
 #include "command_processor.h"
@@ -80,6 +85,7 @@
 #define SDL_MAIN_HANDLED // console program: plain main(), SDL_SetMainReady below
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_main.h>
+#include <SDL3/SDL_timer.h>
 
 #include <chrono>
 #include <string>
@@ -236,7 +242,7 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--rt-view") == 0 && i + 1 < argc)
         {
             if (!RtScene::ParseDebugView(argv[i + 1], rt_view))
-                LOG_RT(WARN, "--rt-view %s: not off, normals, depth, draws, lights, cache, behind or nrc; ignored", argv[i + 1]);
+                LOG_RT(WARN, "--rt-view %s: not off, normals, depth, draws, lights, cache, behind, nrc or sun; ignored", argv[i + 1]);
             consumed = 2;
         }
         else if (strcmp(argv[i], "--mute") == 0)
@@ -321,11 +327,25 @@ int main(int argc, char** argv)
                         {"Up", 0x0001}, {"Down", 0x0002}, {"Left", 0x0004}, {"Right", 0x0008}, {"Start", 0x0010}, {"Back", 0x0020},
                         {"LS", 0x0040}, {"RS", 0x0080}, {"LB", 0x0100}, {"RB", 0x0200}, {"A", 0x1000}, {"B", 0x2000},
                         {"X", 0x4000}, {"Y", 0x8000}};
-                    const std::string name = item.substr(4, sign - 4);
+                    // BUTTON+BUTTON holds them together (Pad:Back+Start, the PC Settings combo).
+                    const std::string names = item.substr(4, sign - 4);
                     uint16_t bits = 0;
-                    for (const auto& [n, b] : kPad)
-                        if (name == n)
-                            bits = b;
+                    for (size_t from = 0; from <= names.size();)
+                    {
+                        const size_t plus = std::min(names.find('+', from), names.size());
+                        const std::string name = names.substr(from, plus - from);
+                        uint16_t one = 0;
+                        for (const auto& [n, b] : kPad)
+                            if (name == n)
+                                one = b;
+                        if (one == 0)
+                        {
+                            bits = 0;
+                            break;
+                        }
+                        bits |= one;
+                        from = plus + 1;
+                    }
                     if (bits == 0)
                         fprintf(stderr, "--host-key: \"%s\" is not Pad:BUTTON@SECONDS\n", item.c_str());
                     else
@@ -604,7 +624,20 @@ int main(int argc, char** argv)
     shader_prebuild.Start(presenter.GetDevice());
     Video::SetCommandSink(&command_processor);
     Video::SetSwapIssuedHandler([&](uint64_t index) { presenter.OnSwapIssued(index); });
+    // The last present's time (GPU thread): the idle handler presents the frame again while a
+    // port panel is open and the title swaps no more, at most every 33 ms.
+    uint64_t last_present_ns = 0;
+    Video::SetIdleHandler([&] {
+        if (!Port::PcSettings::IsOpen() && !Port::AchievementList::IsOpen() && !Port::Photo::Active())
+            return;
+        const uint64_t now = SDL_GetTicksNS();
+        if (now - last_present_ns < 33'000'000ull)
+            return;
+        last_present_ns = now;
+        presenter.Represent(command_processor.FrontBuffer());
+    });
     Video::SetSwapHandler([&](const Video::SwapInfo& swap) {
+        last_present_ns = SDL_GetTicksNS();
         command_processor.SetSwapFrontBuffer(swap.frontbuffer_physical);
         command_processor.EndFrame(swap.index);
         presenter.OnSwap(swap, command_processor.FrontBuffer());

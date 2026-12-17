@@ -43,6 +43,9 @@ public:
     // Present the frame for one swap: rame scaled into the window (black if null). Called on
     // the GPU command-processor thread.
     void OnSwap(const Video::SwapInfo& swap, Rhi::Texture* frame);
+    // Present `frame` again, for the port's panels while the title swaps no more (the game
+    // clocks stopped: Video::SetIdleHandler). GPU command-processor thread, between swaps.
+    void Represent(Rhi::Texture* frame);
     // The title's thread, inside VdSwap #index (Video::SetSwapIssuedHandler): low-latency
     // markers, the low-latency setting, and its wait before the next frame.
     void OnSwapIssued(uint64_t index);

@@ -31,6 +31,10 @@ struct CapturedDraw
     // count and primitive, not the vertex constants (they hold the camera). Instances of one
     // mesh share it; one frame can hold several draws with the same identity.
     uint64_t identity = 0;
+    // For the static geometry cache: the identity with, for a mesh drawn more than once a
+    // frame, the draw's place among them (its nth draw this frame), so that each placement of a
+    // shared mesh is tracked on its own (its bounds then tell whether it stayed put).
+    uint64_t cache_key = 0;
     bool alpha_test = false;
     // Its first texture (fetch constant 0) if that is a 2D texture: bindless texture and
     // sampler indices (Rhi::Device::TextureIndex, SamplerIndex). The game's materials take
@@ -79,6 +83,8 @@ struct TraceQuery
     // TraceShadows: soft shadows wanted (the mask's red is then the fraction of the light
     // blocked; hard shadows, 0 or 1, if they cannot be made).
     bool soft = false;
+    // TraceShadows, soft: the light's radius in world units (0: graphics.ini RtSoftShadows').
+    float light_radius = 0.0f;
 };
 
 // DLSS Ray Reconstruction's guides for the frame (Rhi::UpscaleParams), at the depth's size.

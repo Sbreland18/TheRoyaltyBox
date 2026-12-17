@@ -28,6 +28,7 @@
 #include <functional>
 #include <future>
 #include <unordered_map>
+#include <unordered_set>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -157,6 +158,8 @@ public:
         uint32_t dwords = 0;
         bool pixel = false;
         uint32_t container = 0;      // guest address of the matching xex container, 0 if none
+        uint32_t microcode_guest = 0; // where IM_LOAD read it (0: from the packet)
+        int32_t emissive_register = -2; // pixel: EmissiveSources' named constant (-2 not looked up, -1 none)
         bool no_exec = false;        // vertex program with no control-flow EXEC (see HasNoExec)
         std::vector<uint32_t> microcode;
     };
@@ -200,6 +203,7 @@ private:
     uint32_t BindTexture(uint32_t fetch_constant, uint32_t& sampler, uint32_t& kind);
     void LogOnce(const char* format, ...);
     static void ExpandPacked16(uint32_t format, std::vector<uint8_t>& texels);
+    static bool OpaqueTexels(Rhi::Format host_format, uint32_t format, const std::vector<uint8_t>& texels);
 
     struct GuestBuffer
     {
@@ -281,6 +285,7 @@ private:
         uint64_t identity = 0; // its top level's
         bool waiting = false;  // for its replacement's read (DirectStorage)
         bool glyph = false;    // one of the title's controller prompts (button_glyphs.h)
+        bool opaque = false;   // its top level's alpha is 1 everywhere (OpaqueTexels; ray tracing on)
     };
     struct ResolvedTexture
     {
@@ -379,6 +384,8 @@ private:
     bool m_materials_on = false; // overrides applied (graphics.ini MaterialOverrides and a materials folder)
     // Bindless texture index -> its material, for textures whose material an .ini set (CaptureDraw).
     std::unordered_map<uint32_t, MaterialOverrides::Material> m_texture_materials;
+    // Bindless indices of textures whose alpha is 1 everywhere (GuestTexture::opaque).
+    std::unordered_set<uint32_t> m_opaque_textures;
     std::unordered_map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>, GuestBuffer, KeyHash> m_guest_buffers; // kind, phys, size/count, flags, layout
     std::map<uint32_t, ResolvedTexture> m_resolved;                       // by physical base
     // Small colour resolves read back and written to guest memory (WriteBackResolves): the CPU
@@ -393,7 +400,14 @@ private:
     void RequestResolveWriteback(ResolvedTexture& rt, uint32_t base, uint32_t pitch, uint32_t height, uint32_t endian, bool one_off);
     void WriteResolve(const ResolveWriteback& w, const std::vector<uint8_t>& rgba);
     void WriteBackResolves();
-    std::map<std::string, std::unique_ptr<Rhi::Pipeline>> m_pipelines;    // by pipeline description
+    // The pipeline key's bytes hashed with XXH3 (std::hash<std::string> walks them a byte at a
+    // time, slower than the std::map this replaced in Big Bumpin's arena).
+    struct KeyBytesHash
+    {
+        size_t operator()(const std::string& key) const; // command_processor_draw.cpp
+    };
+    std::unordered_map<std::string, std::unique_ptr<Rhi::Pipeline>, KeyBytesHash> m_pipelines; // by pipeline description
+    std::string m_pipeline_key; // RenderDraw's key, kept so that its storage is reused draw to draw
     std::unique_ptr<Rhi::Pipeline> m_depth_pack;                          // depth resolve packing pass
     std::unique_ptr<Rhi::Texture> m_stencil_copy;                         // its stencil (R8_UNORM, CopyStencil)
     bool m_depth_pack_failed = false;
@@ -414,18 +428,61 @@ private:
     bool JitterDraw(uint32_t prim) const;
     bool SceneDraw() const; // JitterDraw without the primitive test
     bool SceneCameraDraw() const; // SceneDraw whether or not jitter or an upscaler is on
+    bool SceneTileScissor() const; // the window scissor is a predicated tile's (full height or width)
     uint32_t SurfaceRow() const;
     void NoteSceneSurface(uint32_t prim, const Rhi::PipelineDesc& desc);
     std::set<uint32_t> m_scene_rows; // row widths of the scene's surfaces (NoteSceneSurface)
-    void NoteSceneColourResolve(uint32_t base, int32_t left, int32_t right, uint32_t copy_control);
+    void NoteSceneColourResolve(uint32_t base, int32_t left, int32_t top, int32_t right, int32_t bottom);
     bool m_jitter_on = false;          // --jitter (also on while an upscaler is)
     uint32_t m_jitter_index = 0;
     float m_jitter[2] = {};
     bool m_jittered = false;           // a draw was jittered this frame
     bool m_logged_jitter = false;
     uint32_t m_scene_colour_base = 0;  // the frame's first full-size colour resolve destination
-    int32_t m_scene_colour_right = 0;  // resolved from x = 0 up to here
-    bool m_scene_resolved = false;     // the scene colour is resolved across the whole width
+    uint64_t m_scene_colour_area = 0;  // pixels of it resolved so far this frame
+    bool m_scene_resolved = false;     // the scene colour is resolved over the whole screen
+    bool m_title_depth_resolved = false; // the title resolved its scene depth this frame
+    uint32_t m_scene_draws_in_tile = 0;  // scene-camera draws since the tile's depth was copied
+    float m_scene_depth_scale = 1.0f, m_scene_depth_offset = 0.0f; // the scene draws' viewport z
+    uint32_t m_scene_draws_frame = 0;   // depth-tested draws with the scene camera this frame
+    bool m_picture_drawn = false;
+    // Lights read from draw constants this frame (CollectRegisterLights), by value.
+    void CollectRegisterLights(const uint32_t* vs_constants);
+    std::vector<Video::SceneLight> m_register_lights; // this frame's, merged (AddSceneLight at its end)
+    std::vector<uint32_t> m_register_light_draws;     // how many draws had each
+    std::vector<uint8_t> m_register_light_object;     // each came through an object's transform
+    uint64_t m_register_lights_frame = 0;
+    bool m_register_clip_ok = false;
+    // The sun's share of lit draws' light (Video::LightRegisterLayout::ambient_register): this
+    // frame's sum and count, and the last frame's mean (0: not measured).
+    double m_sun_share_sum = 0.0;
+    uint32_t m_sun_share_count = 0;
+    float m_sun_share = 0.0f;
+    uint64_t m_sun_share_logged = 0;
+    double m_register_clip_to_world[16] = {}; // the frame's scene camera, inverted
+    void FlushRegisterLights(uint64_t frame);        // a movie or menu backdrop picture was drawn this frame (Port::SetPillarboxedPicture)
+    bool m_tile_scene_drawn = false;     // the tile being drawn has drawn with the scene camera
+    bool m_tile_overlay = false;         // the tile's scene is done; its 2D overlay is being drawn
+    bool m_overlay_in_tiles = false;     // the title draws its HUD inside its tiles (30 frames running)
+    bool m_overlay_this_frame = false;   // a tile of this frame had a depth clear after its scene
+    uint32_t m_overlay_frames = 0;       // frames running with one
+    // Vertical predicated tiling (the BK titles): a band's last resolve clears its eDRAM (copy
+    // control colour clear), and the next band, drawn with the window offset moved up by the
+    // band's height, starts in that cleared eDRAM. The logical target keeps each band at its own
+    // rows, so the clear is carried to the next band's rows when its first draw comes
+    // (CarryBandClear). Without it the rows below the first band kept what was drawn there
+    // before: at 21:9 Big Bumpin's menus showed the movie's 1280x720 picture outside the
+    // centred 16:9 menu.
+    struct BandClear
+    {
+        bool pending = false;
+        uint32_t window = 0;   // PA_SC_WINDOW_OFFSET of the band that was resolved
+        Rhi::Rect rect;        // its rows, in the logical target's pixels as drawn
+        float scale_y = 1.0f;  // those pixels per logical row
+        float rgba[4] = {};
+    } m_band_clear;
+    void NoteBandClear(uint32_t copy_control, const Rhi::Rect& read_rect, float scale_y, int32_t full_width);
+    void CarryBandClear();
     mutable int m_scene_camera = -1; // this frame: -1 not known yet, 0 none, 1 has one
     mutable float m_scene_near = 0;  // its near plane (view_to_clip row 2 = (0, 0, 1, -near)), 0 if none
     uint64_t m_last_swap = 0;        // index of the last swap (the frame drawn now is the next)
@@ -466,6 +523,11 @@ private:
     uint32_t m_partial_scene_draws = 0; // scaled draws without a full-height scissor (the first are logged)
     uint32_t m_jitter_phases = 8;      // Halton phases: 8 x (display / render size)^2
     std::unique_ptr<Rhi::Upscaler> m_upscaler;
+    // The upscaler UpdateUpscaler replaced, kept for a few frames: the frame being recorded may
+    // still dispatch it (its SDK resources must outlive that frame's commands on the GPU; FSR
+    // freed at the swap removed the device).
+    std::unique_ptr<Rhi::Upscaler> m_retired_upscaler;
+    uint32_t m_retired_frames = 0;
     int m_upscaler_setting = -1;       // Port::Config::Upscaler and UpscalerMode the upscaler was made for
     uint32_t m_upscaler_size[2] = {};  // and its size
     std::unique_ptr<Rhi::Texture> m_upscaled;
@@ -522,7 +584,17 @@ private:
     // vertex shaders by the original's compiled shader, their pipelines (by shader, layout and
     // topology), the draws captured this frame (keys), and the frame being collected.
     void CaptureDraw(const Geometry& g, const CompiledShader& vs, uint32_t prim, const uint32_t* vs_constants,
-                     const uint32_t* shared, bool alpha_test);
+                     const uint32_t* ps_constants, const uint32_t* shared, bool alpha_test);
+    // The emitted light of the draw being captured (Video::EmissiveSources), false if none.
+    bool DrawEmissive(const uint32_t* vs_constants, const uint32_t* ps_constants, float (&out)[3]);
+    int32_t PixelConstantRegister(Shader& s, const char* name);
+    // Pixel shader microcode hash -> the named constant's register, from the disc's packages
+    // (built once, in the background, when a title names one).
+    std::future<std::unordered_map<uint64_t, int32_t>> m_package_constants_future;
+    std::unordered_map<uint64_t, int32_t> m_package_constants;
+    int m_package_constants_state = 0; // 0 not started, 1 building, 2 ready
+    uint32_t m_emissive_draws = 0;
+    uint32_t m_opaque_alpha_tested = 0; // this frame's alpha-tested draws taken as opaque
     void EndCaptureFrame(uint64_t swap_index);
     static constexpr uint32_t kCaptureBytes = 32u << 20; // each: 1M vertices (Rhi::kCapturedVertexBytes)
     SceneObserver* m_observer = nullptr;
@@ -586,6 +658,16 @@ private:
     std::vector<Rhi::Rect> m_ao_done;  // tile rectangles already given their occlusion this frame
     std::unique_ptr<Rhi::Pipeline> m_ao_apply;
     bool m_ao_apply_failed = false;
+    // Ray-traced sun shadows for titles lit per draw from constants (RtSunDraw): as the
+    // occlusion, once a tile's base pass is drawn.
+    void RtSunDraw(bool base_pass, bool blended, const Rhi::Rect& scissor, float width, float height);
+    bool m_sun_pending = false;
+    Rhi::Rect m_sun_rect;
+    uint64_t m_sun_done_frame = 0;
+    std::vector<Rhi::Rect> m_sun_done;
+    std::unique_ptr<Rhi::Pipeline> m_sun_apply;
+    bool m_sun_apply_failed = false;
+    uint64_t m_sun_passes = 0;
     bool m_rt_shadows = false;
     std::function<void()> m_settings_applier; // SetSettingsApplier
     uint32_t m_settings_generation = 0;

@@ -10,9 +10,9 @@ namespace Port
 {
     struct Config
     {
-        // Frame rate (patches/frame_rate.cpp). unlock_fps: the title flips every frame as soon
-        // as it is drawn (presentation interval 0 instead of 1, the 60 Hz vblank); fps_limit
-        // paces the flips on the host clock (0 = no cap).
+        // Frame rate (patches/<game>/frame_rate.cpp, patches/blitzware_common/frame_pacing.h).
+        // unlock_fps: the title's own limits are lifted (Big Bumpin' and Sneak King's 30 fps engine
+        // clock cap, the vertical-blank presentation interval); fps_limit caps the frames on the host clock (0 = no cap).
         bool unlock_fps = true; // on by default: the owner's decision (docs/phase4-modernization.md)
         float fps_limit = 0.0f;
         // Host swap chain: wait for the display's vertical blank. Off presents immediately
@@ -46,9 +46,11 @@ namespace Port
         // cap the frame rate at background_fps (0 = no cap).
         bool pause_on_focus_loss = true;
         float background_fps = 30.0f;
-        // Effect toggles (patches/post_fx.cpp), applied at the next start: head bob, the camera
-        // kick when the player is hurt, motion blur, bloom (the HDR glow), depth of field, and
-        // the black bars of scripted scenes. On = the game's own behaviour.
+        // Effect toggles of the earlier port: head bob, the camera kick when the player is hurt,
+        // motion blur, bloom (the glow), depth of field, and the black bars of scripted scenes.
+        // On = the game's own behaviour. Read by patches/<game>/effects.cpp where the game has
+        // the effect (Big Bumpin': bloom, depth of field; Pocketbike Racer: bloom); the PC
+        // Settings page greys the others (pc_settings.cpp Unavailable).
         bool head_bob = true, camera_shake = true, motion_blur = true, bloom = true, depth_of_field = true, letterbox = true;
         // Photo Mode (runtime/kernel/photo_mode.h): F9, or a gamepad's Back + right stick click,
         // freezes the world for a free camera. Off: the keys do nothing.
@@ -118,6 +120,10 @@ namespace Port
         // units, one ray a pixel, denoised by NRD SIGMA. Off: hard shadows.
         bool rt_soft_shadows = true;
         float rt_light_radius = 2.0f; // 0.5 to 64
+        // Ray-traced sun shadows in the titles lit from draw constants (Big Bumpin', Sneak King,
+        // Pocketbike Racer): the share of a lit surface's light taken away where the sun is
+        // blocked. Below 0 (auto): measured from the game's own sun and ambient light.
+        float rt_sun_shadow_strength = -1.0f; // auto, or 0.1 to 1
         // DLSS Ray Reconstruction (docs/phase5-rt.md "Denoising"): with Upscaler = dlss on a
         // GeForce RTX GPU, DLSS denoises the ray-traced GI as it upscales, in place of NRD
         // (which stays the denoiser elsewhere). Used only with RtGi and RtRestir.
@@ -216,8 +222,9 @@ namespace Port
         // towards ones they tell apart. graphics.ini ColorFilter; takes effect at once.
         enum class ColorFilter : unsigned char { Off, Protanopia, Deuteranopia, Tritanopia };
         ColorFilter color_filter = ColorFilter::Off;
-        // Subtitle text size: the Scaleform HUD's subtitle clip scaled to 125% or 150%
-        // (patches/subtitle_size.cpp). graphics.ini SubtitleSize; shows from the next subtitle.
+        // Subtitle text size of the earlier port (125% or 150%), graphics.ini SubtitleSize. None
+        // of these three games shows subtitles (no subtitle text in their data), so nothing
+        // reads it; the PC Settings page greys its row.
         enum class SubtitleSize : unsigned char { Normal, Large, ExtraLarge };
         SubtitleSize subtitle_size = SubtitleSize::Normal;
         // Settings preset (Phase 6 milestone 6), graphics.ini Preset. Choosing one (PC Settings >
@@ -338,6 +345,13 @@ namespace Port
     // rounded to a multiple of 32 pixels: from 1280 (16:9) to 2560 (32:9). Call after
     // LoadConfig and before the title starts; the headless runner keeps 1280.
     void ResolveRenderSize(int display_width, int display_height);
+
+    // A title whose 16:9 full-screen pictures (movies, menu backdrops) are drawn from a texture
+    // of this size stretched over a wider back buffer (patches/<title>/widescreen.cpp, set
+    // once its hash gate passes): the renderer draws them 16:9, centred, with black sides
+    // (command_processor_draw.cpp). 0 x 0 (the default): off.
+    void SetPillarboxedPicture(unsigned width, unsigned height);
+    void PillarboxedPicture(unsigned& width, unsigned& height);
 
     // Window focus, set by the windowed runner's event loop (focus lost, minimised) and read
     // by the frame limiter. True until told otherwise (headless runs, tests). Losing focus pauses

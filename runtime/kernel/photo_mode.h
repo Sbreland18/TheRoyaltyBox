@@ -1,7 +1,10 @@
 #pragma once
 // Photo Mode (graphics.ini PhotoMode, PC Settings > Graphics; docs/phase5-rt.md "Photo Mode"):
 // F9 (or a gamepad's Back + right stick click) freezes the game world and hands the camera to
-// a free camera, with field of view, depth of field and HUD controls.
+// a free camera, with field of view, depth of field and HUD controls. In a title whose camera
+// setup calls neither ResolveCamera nor ResolveRowView it keeps the player's view: the
+// world freezes, the audio pauses, and the HUD and depth of field controls work; the free
+// camera and field of view controls log that they are not hooked.
 //
 // Threads:
 //   host main thread  RequestToggle, Steer (runtime/input/host_input.cpp)
@@ -39,6 +42,11 @@ namespace Port::Photo
     // true and replaces eye and q (and scales the projection's tangents by *fov_scale) when the
     // free camera takes this view. On entering, the first main view is the starting pose.
     bool ResolveCamera(bool main, float eye[3], float q[4], float* fov_scale);
+
+    // Guest: as ResolveCamera, for a D3D-style view matrix with row vectors (world * view; the
+    // 3x3's columns are the camera's right, up and forward axes, +Y up, looking along +Z).
+    // Returns true and rewrites view (and *fov_scale) when the free camera takes this view.
+    bool ResolveRowView(bool main, float view[16], float* fov_scale);
 
     // Guest: the HUD (DrawInterface) and the first-person arms (DrawWeapon) are hidden.
     bool HideHud();

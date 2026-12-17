@@ -752,10 +752,14 @@ if(BK_GAME_CODE)
     add_library(${BK_T}Patches OBJECT ${BK_PATCH_SOURCES})
     target_link_libraries(${BK_T}Patches PRIVATE ${BK_T}Kernel)
     if(WIN32)
-        target_link_libraries(${BK_T}Patches PRIVATE winmm) # timeBeginPeriod (frame_rate.cpp)
+        target_link_libraries(${BK_T}Patches PRIVATE winmm) # timeBeginPeriod (blitzware_common/frame_pacing.cpp)
     endif()
 
     add_executable(${BK_GAME_NAME}Recomp game_main.cpp)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../patches/${BK_GAME}/widescreen.cpp")
+        # The title has widescreen hooks: its back buffer follows AspectRatio (game_main.cpp).
+        target_compile_definitions(${BK_GAME_NAME}Recomp PRIVATE BK_TITLE_WIDESCREEN)
+    endif()
     if(WIN32 AND EXISTS "${PROJECT_SOURCE_DIR}/tools/icon/${BK_DISC}.ico")
         # The exe's icon (original art, tools/icon/make_icon.py): Explorer, shortcuts, and the
         # window and taskbar, since SDL gives its window class the exe's first icon.
@@ -903,6 +907,9 @@ set(BK_TEST_SAVE_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save")
 set(BK_TEST_MODS_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_mods")   # scratch, empty
 set(BK_TEST_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_config") # scratch
 file(MAKE_DIRECTORY "${BK_TEST_MODS_DIR}" "${BK_TEST_CONFIG_DIR}")
+# The render checks look at a fixed swap number and press buttons at fixed seconds, so they run
+# at the titles' own Xbox 360 pacing (UnlockFrameRate off; patches/<game>/frame_rate.cpp).
+file(WRITE "${BK_TEST_CONFIG_DIR}/graphics.ini" "UnlockFrameRate = off\n")
 # First front-end file each title opens (measured on each title's own headless boot, Phase 1,
 # docs/phase1-boot.md). Pocketbike Racer keeps its front end in data360.wad; its attract movie
 # plays only once the title screen has sat idle, so it marks the front end there.
@@ -982,7 +989,7 @@ if(TARGET ${BK_GAME_NAME}Recomp AND BK_XEX_STEM STREQUAL "default")
 
     set(BK_TEST_CONFIG_VK_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_config_vulkan")
     file(MAKE_DIRECTORY "${BK_TEST_CONFIG_VK_DIR}")
-    file(WRITE "${BK_TEST_CONFIG_VK_DIR}/graphics.ini" "Backend = vulkan\n")
+    file(WRITE "${BK_TEST_CONFIG_VK_DIR}/graphics.ini" "Backend = vulkan\nUnlockFrameRate = off\n")
     set(BK_LEVEL_SAVE_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save_level")
     set(BK_LEVEL_SAVE_VK_DIR "${CMAKE_CURRENT_BINARY_DIR}/${BK_GAME}/test_save_level_vulkan")
     set(BK_RENDER_COMMON --game-dir "${BK_GAME_DIR}" --mods-dir "${BK_TEST_MODS_DIR}" --mute --no-pause-unfocused --timeout 200)

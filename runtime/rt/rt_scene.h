@@ -34,8 +34,9 @@
 class RtScene final : public SceneObserver
 {
 public:
-    enum class DebugView : uint8_t { Off, Normals, Depth, Draws, Lights, Cache, Behind, Nrc };
+    enum class DebugView : uint8_t { Off, Normals, Depth, Draws, Lights, Cache, Behind, Nrc, Sun };
     static bool ParseDebugView(const char* text, DebugView& out);
+    static float FarPlane(const Video::SceneCamera& camera);
 
     // device must outlive this; false (logged) if it has no ray tracing.
     explicit RtScene(Rhi::Device& device) : m_device(device) {}
@@ -91,6 +92,8 @@ private:
     // Reflection rays start this far from the surface (units: the structures are a frame old
     // and the surface's position comes from its depth) and end this far away (then the cube map).
     static constexpr float kReflectionStart = 2.0f, kReflectionLength = 4096.0f;
+    // Directional lights' shadow rays aim at a point this far back along the light's way.
+    static constexpr float kSunDistance = 1.0e6f;
     std::unique_ptr<Rhi::Buffer> m_hit_table;
     Rhi::Buffer* m_hit_vertices = nullptr; // the renderer's capture buffer the structures were built from
     uint32_t m_hit_draws = 0, m_hit_draws_at = 0, m_hit_lights = 0, m_hit_lights_at = 0;
@@ -244,9 +247,10 @@ private:
     [[maybe_unused]] uint64_t m_shadow_history_queries = 0;
     // Static geometry cache (docs/phase5-rt.md "Static geometry cache"). The frame's BVH holds
     // only what the camera drew, so geometry off screen casts no shadow. Every frame a compute
-    // pass finds each captured draw's world bounds, read back a few frames later. A draw whose
-    // identity (CapturedDraw::identity) is its own in the frame (not an instance of a shared
-    // mesh) and whose bounds stayed put for kStaticFrames frames is copied out of the capture
+    // pass finds each captured draw's world bounds, read back a few frames later. An opaque draw,
+    // by its cache key (CapturedDraw::cache_key: its identity, and for a shared mesh's
+    // placements their order in the frame), whose bounds stayed put for kStaticFrames frames is
+    // copied out of the capture
     // buffer into a chunk (the frame's new such draws) with its own BLAS, built once for
     // tracing, and placed in the TLAS (instance mask 4) every frame after, on screen or not, for
     // the rays that only ask whether something is there (shadows, AO, GI's shadow rays). It is
@@ -268,6 +272,7 @@ private:
         uint64_t frame = 0;      // m_frames of the latest
         uint8_t dropped = 0;     // times kept and then dropped: after kMaxDrops, not kept again
         bool near = false;       // all within kNearUnits of the eye (the player's hands, weapon)
+        bool sky = false;        // around the eye and far on every side but below: a sky dome
     };
     struct CachedDraw
     {
