@@ -4261,10 +4261,8 @@ float4 main(float4 pos : SV_Position) : SV_Target
     }
     TraceQuery query;
     query.light = *sun;
-    // Hard: the sun's disc (0.27 degrees) gives a penumbra of a few units at these scenes'
-    // distances, and SIGMA left the sun's shadow out in Sneak King (bands of 160 rows; to be
-    // found: hard shadows at 100% strength showed the trees' and the King's shadows, SIGMA none).
-    query.soft = false;
+    // Soft (SIGMA) with RtSoftShadows: the sun as a disc of its angular size (TraceSoftShadows).
+    query.soft = m_rt_soft_shadows;
     query.light_radius = 0.0f; // TraceShadows gives the sun its own
     if (!MakeTraceQuery(m_sun_rect, width, height, query))
         return;
