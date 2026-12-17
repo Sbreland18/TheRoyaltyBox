@@ -246,6 +246,8 @@ namespace
                              {"DLSS 5", "Dlss5", Store::Graphics, kOnOff,
                               "Your own DLSS 5 files in the launcher's DLSS 5 slot. Nothing is wired until NVIDIA publishes its interface.",
                               true},
+                             {"Element masks", "MaskBuffers", Store::Graphics, kOnOff,
+                              "Hands frame generation and the DLSS 5 slot the picture before the HUD and masks of the HUD.", true},
                              {"Mods", "", Store::Header, {}, ""},
                              {"Material overrides", "MaterialOverrides", Store::Graphics, kOnOff,
                               "Roughness, metal and glow from material packs in the mods folder, for the traced lighting.", true},
@@ -387,6 +389,12 @@ namespace
             return "Needs Global illumination or Path tracing on.";
         if (k == "NeuralTexturesBc7" && !On("NeuralTextures"))
             return "Needs Neural textures on.";
+        if (k == "MaskBuffers" && _stricmp(Port::GetConfigValue("FrameGeneration").c_str(), "off") == 0 && !On("Dlss5"))
+            return "Needs Frame generation (Graphics page) or DLSS 5 on.";
+        if (k == "RtSer" && !gi && !pt)
+            return "Needs Global illumination or Path tracing on: it reorders the ReSTIR sample pass.";
+        if (k == "OpacityMicromaps" && !On("RtShadows") && !On("RtAo") && !On("RtReflections") && !gi && !pt)
+            return "Needs a ray-traced effect on.";
         if (k == "RtSunShadowStrength" && !On("RtShadows"))
             return "Needs Shadows on.";
         if (k == "RtLightRadius" && !(On("RtShadows") && On("RtSoftShadows")))

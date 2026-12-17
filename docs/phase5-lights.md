@@ -247,7 +247,76 @@ the RT cost. The DLSS RR runs render at 1131x480.
 | Sneak King first level | 0 (every draw alpha-tested) | 175 kept in 37 chunks; 46-71 of the frame's 88-98 (52-72%) |
 | Pocketbike Racer race | 5 chunks | 63 kept in 5 chunks (9%), still rising after 10 s |
 
+## Round 58: sun strength, path tracing, DXR 1.2, settings
+
+### Sun shadow strength
+
+* The share of a lit surface's light that the sun's shadow takes away is now measured from the
+  game's own constants. A layout can name its ambient register
+  (`LightRegisterLayout::ambient_register`). On each draw that has it, the sun's share is its
+  first directional light's luminance against all the draw's lights plus the ambient. The
+  share is smoothed over frames and capped at 80%.
+  * Sneak King: cAmbientLight c5 in the executable's shaders: **50%**.
+  * Big Bumpin': the same register; few of its draws carry it, so one frame's mean ranged from
+    25% to 96% before smoothing.
+  * Pocketbike Racer: global_ambient c11. The night race's moon is **25%**.
+  * Without a measurement: the title's `Video::SetSunShareDefault`, else 55%.
+* graphics.ini `RtSunShadowStrength` (auto, or 10-100 percent) overrides the measured value. A
+  PC Settings row ("Sun shadow strength": Automatic, 25, 50, 75, 100%) is on the Ray Tracing
+  page, greyed while Shadows is off.
+* **The sun now uses hard shadows.** With soft shadows on, SIGMA's output left the sun's shadow
+  out in Sneak King: no visible change even at 100%. The hard pass at 100% shows the trees' and
+  the King's shadows, and NRD's directional-light penumbra encoding did not change the SIGMA
+  result. Sneak King draws its frame in bands of 160 rows, a likely place to look. At these
+  scenes' distances the sun's 0.27-degree disc gives a penumbra of a few units.
+* **Sneak King against raster:** the 3D area's mean luminance is 0.205 in both. The brightest
+  30% of pixels are 0.292 in raster and 0.296 with shadows. So the level is not darker overall;
+  shadows move light, not the level's exposure. (At 100% strength in a hard-shadow test the
+  mean dropped to 0.116.)
+
+### ReSTIR GI and path tracing, 21:9 (1696x720), RTX 5090
+
+GPU ms is the game's last 10-second log line. All runs have RtShadows, RtAo, RtReflections,
+RtGi and RtRestir on, with NRD.
+
+| Game | ReSTIR GI (NRD) | Path tracing, 1 bounce | 4 bounces | 4 bounces + DLSS RR (Quality) |
+|---|---|---|---|---|
+| Big Bumpin' match | 2.44 ms | 2.48 ms | 2.48 ms | 3.38 ms |
+| Sneak King first level | 2.12 ms | 2.38 ms | 2.38 ms | 3.39 ms |
+| Pocketbike Racer race | 1.77 ms | 1.78 ms | 1.82 ms | 2.63 ms |
+
+* Four bounces cost about the same as one. These scenes are open (an arena, a forest, a car
+  park), so most paths leave the scene after their first bounce.
+
+### DXR 1.2 on the RTX 5090
+
+Mean GPU ms over each run's last 8 seconds (`--frame-log`), all passes on as above:
+
+| Game | Neither | SER | Opacity micromaps | Both |
+|---|---|---|---|---|
+| Big Bumpin' | 2.44 | 2.45 | 2.55 | 2.57 |
+| Sneak King | 2.12 | 2.25 | 2.27 | 2.44 |
+| Pocketbike Racer | 1.77 | 1.85 | 1.87 | 1.88 |
+
+* **SER** (the ReSTIR sample pass): 0.01-0.13 ms slower. It stays off by default.
+* **Opacity micromaps:** the array holds whole-triangle states only. Of Sneak King's 23,552
+  alpha-tested triangles, 114 are opaque, 615 transparent and 22,823 "unknown" (the any-hit
+  shader still tests them), so the foliage gains nothing and the build costs 0.1-0.15 ms.
+  Subdivided micromaps (per-texel states from the alpha textures) are what would help.
+
+### PC Settings rows
+
+* Every graphics.ini key now has a PC Settings row except `DamageBlur` (read and ignored, from
+  earlier builds) and `Reflex` (another name for LowLatency).
+* New rows:
+  * Sun shadow strength (above).
+  * Element masks (`MaskBuffers`), greyed unless Frame generation or DLSS 5 is on.
+* New greying:
+  * Shader Execution Reordering needs Global illumination or Path tracing on.
+  * Opacity micromaps needs a ray-traced effect on.
+* These come on top of the capability greying (no DXR 1.2, Vulkan, vendor).
+
 ## Next
 
-* **Sun share per title:** Pocketbike Racer's moon needs a smaller share than the day scenes.
+* **Soft sun shadows:** SIGMA leaves the sun's shadow out in Sneak King's banded frame.
 * **Spot lights** in Big Bumpin' and Sneak King: find a scene that has one.
