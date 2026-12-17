@@ -1,9 +1,5 @@
 # Open items
 
-* **Launcher (Phase 7):** still the single-title Condemned 2 builder with renamed identifiers.
-  The file manifest is empty until each title's Phase 0 hashes are recorded, and builds default to
-  `sneakking` (`pipeline::DEFAULT_GAME`). The UI text still says Condemned 2. All of it becomes the
-  unified 3-title hub in Phase 7.
 * **Kernel comments:** host-side shim code carried over from the Condemned 2 port still cites
   Condemned 2 guest addresses in comments as the evidence behind each behaviour. Re-audit every
   shim against each BK title in the Phase 1 and Phase 3 stub audits (CLAUDE.md §3, §7.3).
@@ -25,8 +21,6 @@
   about 4 s into boot, after stubs `XexGetModuleSection("sig")` and `MmQueryStatistics`
   fail and `cache:` is unmapped. The ctest scores that as a pass (exit 0): the boot test must
   fail when the title leaves for the dashboard before its milestone. Phase 1.
-* The game ctests pass no scratch `--config-dir` / `--mods-dir`, and the runner has no
-  `--config-dir` flag (profile defaults to LOCALAPPDATA). Add both (CLAUDE.md §2, §14).
 * Kernel comments still quote Condemned 2 call sites (e.g. `sub_82173F18`); rewrite each when
   the import is re-verified against a BK title.
 
@@ -46,20 +40,12 @@
   fetch one record per quad at vertex index × 0.25. The translation reads each `vfetch` as a
   per-vertex attribute, so these draws are skipped ("Draw reads past vertex buffer"). They need
   the vfetch index operand honoured (a buffer read in the shader), or CPU expansion.
-* Big Bumpin' Create Character starts a second executable (`XamLoaderLaunchTitle(82711200)`),
-  and the runner exits with code 6. Supporting it means recompiling that executable as well
-  (Phase 3 scope question).
 * Signed texture components are sampled as unsigned. Render-target pitches other than 1280 are
   drawn into the 1280x720 logical target. Both are logged once.
 
 ## From Phase 3 (2026-12-16)
 
-* Vulkan cannot read a texture back inside a frame (`Rhi::CanReadTextureInFrame` false), so
-  one-off resolves the CPU reads (Create Character thumbnail) reach guest memory a frame late
-  and the tool saves a black picture. Needs a mid-frame submit-and-wait in the Vulkan backend.
-* The King Games ident movie (7.57 s in its header) ends after about 5.4 s in all three games:
-  a decode stop or a short video stream. Pocketbike Racer's two company idents do not skip
-  with A. A/V sync of the long movies is unmeasured.
+* A/V sync of the long movies is unmeasured.
 * Profile-settings saves (XamUserWriteProfileSettings) get no rolling backups.
 * Imports never reached on the Phase 3 routes keep logged failures (network, XAM tasks,
   friends / gamer card / message box UI, STFS devices, XeKeys); revisit any that a later route
@@ -81,6 +67,28 @@
 * Unlocked frame rate: only the systems listed in docs/phase4-pc-features.md were audited.
 * Pocketbike Racer's draw translation still limits the full grid start (about 40 fps): guest
   vertex and index change detection hashes about 9 KB per draw.
-* PlayStation prompts cover only the textures uploaded on the checked screens: Big Bumpin' A/B/X,
-  Sneak King A/B, Pocketbike Racer A/B. Y, LB, RB, LT and RT (and Sneak King's in-level
-  `hud_button_*`) need their identities added to `kKnown` once a screen showing them is found.
+* PlayStation prompts: Pocketbike Racer's X and Y (`X.TDX`, `Y.TDX` in the compressed
+  `data360.wad`) have no identity yet: no checked screen shows them, and the wad cannot be read
+  outside the game. Sneak King's stick prompts (`hud_button_lstick` / `rstick`) keep the Xbox
+  image. The round 65 identities (below) were read from the packages, not seen on screen.
+
+## Closed in round 65 (2026-12-17)
+
+* Vulkan reads a texture back inside a frame: the frame's work is submitted and waited on, then
+  recording resumes (`VulkanDevice::SplitFrame`). Create Character's saved picture on Vulkan
+  matches D3D12 (max difference 1/255).
+* The King Games ident is not cut short. Its video stream ends at 5.338 s and its sound at about
+  5.5 s. The 7.57 s in the header is silent audio padding (KingGamesIdent.wmv, KingGames.wmv and
+  BB_KingGames360.wmv are the same file). `AsfAudioLevels` prints a movie's sound level over
+  time.
+* Pocketbike Racer's company idents stay unskippable. A, B, X, Y, Start and Back pressed during
+  both idents changed neither length (King Games 5.37 s, Blitz 10.1 s in all four runs). A on
+  the title movie opens the menu as before. The idents are front-end splash screens
+  (`SPLASH_PUB` / `SPLASH_DEV`) with no button action; Big Bumpin' and Sneak King skip theirs
+  in their own code.
+* PlayStation prompts added to `kKnown`:
+  * Big Bumpin': Y, plus LB / RB / LT / RT as L1 / R1 / L2 / R2 tabs. Big Bumpin' draws these
+    four only in the online lobby, which stays hidden offline.
+  * Sneak King: Y (the in-level `hud_button_y` is the same texture) and X (online screens
+    only).
+  * Sneak King and Pocketbike Racer have no shoulder or trigger images.

@@ -2142,9 +2142,10 @@ void CommandProcessor::ExpandPacked16(uint32_t format, std::vector<uint8_t>& tex
 // packet is parsed, so a read-back that lands a frame later is too late for a CPU reader
 // (round 30: the PNG was encoded between the resolve and the late write). A one-off resolve (its
 // destination not resolved in the two frames before) is therefore read at once, waiting for the
-// GPU, where the device can do that inside a frame (D3D12); resolves repeated every frame, and
-// every resolve on devices that cannot (Vulkan), are read back without waiting and written at
-// the next swaps (WriteBackResolves), one read per destination in flight.
+// GPU, where the device can do that inside a frame (D3D12; Vulkan since round 65, by splitting
+// the frame's submission); resolves repeated every frame, and every resolve on a device that
+// cannot, are read back without waiting and written at the next swaps (WriteBackResolves), one
+// read per destination in flight.
 void CommandProcessor::RequestResolveWriteback(ResolvedTexture& rt, uint32_t base, uint32_t pitch, uint32_t height, uint32_t endian, bool one_off)
 {
     if (one_off && m_device->CanReadTextureInFrame())

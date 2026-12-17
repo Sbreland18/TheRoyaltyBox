@@ -1,6 +1,8 @@
 """Packages a launcher release into launcher/dist/<channel>/ (git-ignored).
 
-    py -I launcher/tools/package.py [--channel stable|nightly] [--no-build]
+    py -I launcher/tools/package.py [--channel stable|nightly] [--no-build] [--out DIR]
+
+--out puts dist/ somewhere else (a scratch folder for a local release check).
 
 Writes:
   BKTrilogyLauncher.exe          cargo build --release (with the pinned toolchain)
@@ -155,12 +157,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--channel', choices=['stable', 'nightly'], default='nightly')
     ap.add_argument('--no-build', action='store_true', help='use the existing target/release exe')
+    ap.add_argument('--out', help='folder to package into instead of launcher/dist')
     args = ap.parse_args()
 
     if not args.no_build:
         subprocess.run(['cargo', 'build', '--release', '--locked'], cwd=LAUNCHER, check=True)
     exe = os.path.join(LAUNCHER, 'target', 'release', 'BKTrilogyLauncher.exe')
-    dist = os.path.join(LAUNCHER, 'dist', args.channel)
+    root = os.path.abspath(args.out) if args.out else os.path.join(LAUNCHER, 'dist')
+    dist = os.path.join(root, args.channel)
     if os.path.isdir(dist):
         shutil.rmtree(dist)
     os.makedirs(dist)
@@ -176,13 +180,13 @@ def main():
     with open(os.path.join(dist, 'SHA256SUMS'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(sums)
 
-    web = os.path.join(LAUNCHER, 'dist', 'web')
+    web = os.path.join(root, 'web')
     if os.path.isdir(web):
         shutil.rmtree(web)
     shutil.copytree(os.path.join(LAUNCHER, 'web'), web)
     # Every channel packaged so far keeps its SHA256SUMS on the page, not only this one.
     for channel in ('stable', 'nightly'):
-        channel_sums = os.path.join(LAUNCHER, 'dist', channel, 'SHA256SUMS')
+        channel_sums = os.path.join(root, channel, 'SHA256SUMS')
         if os.path.isfile(channel_sums):
             os.makedirs(os.path.join(web, channel), exist_ok=True)
             shutil.copy2(channel_sums, os.path.join(web, channel, 'SHA256SUMS'))

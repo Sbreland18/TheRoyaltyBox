@@ -1083,6 +1083,17 @@ if(NOT WIN32)
 endif()
 add_test(NAME achievements COMMAND AchievementsTest)
 
+# asf_audio_levels (tools/asf_audio_levels.cpp): decodes an ASF file's audio stream (.wma, a .wmv's
+# audio) with the runtime's WMA decoder and prints its level over time (read-only).
+if(NOT TARGET AsfAudioLevels)
+    add_executable(AsfAudioLevels tools/asf_audio_levels.cpp audio/asf_reader.cpp audio/wma_stream.cpp kernel/log.cpp)
+    target_include_directories(AsfAudioLevels PRIVATE audio kernel)
+    target_link_libraries(AsfAudioLevels PRIVATE BKFFmpeg)
+    if(NOT WIN32)
+        target_compile_options(AsfAudioLevels PRIVATE "${BK_HOST_COMPAT}")
+    endif()
+endif()
+
 # arch_extract (tools/arch_extract.cpp): lists, extracts and verifies the title's .Arch02 members
 # (read-only; extract into build\, never into the repository).
 add_executable(ArchExtract tools/arch_extract.cpp kernel/game_archive.cpp kernel/lzx_decoder.cpp kernel/log.cpp)
