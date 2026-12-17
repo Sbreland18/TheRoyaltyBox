@@ -79,6 +79,8 @@ struct TraceQuery
     // TraceShadows: soft shadows wanted (the mask's red is then the fraction of the light
     // blocked; hard shadows, 0 or 1, if they cannot be made).
     bool soft = false;
+    // TraceShadows, soft: the light's radius in world units (0: graphics.ini RtSoftShadows').
+    float light_radius = 0.0f;
 };
 
 // DLSS Ray Reconstruction's guides for the frame (Rhi::UpscaleParams), at the depth's size.

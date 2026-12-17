@@ -647,6 +647,16 @@ private:
     std::vector<Rhi::Rect> m_ao_done;  // tile rectangles already given their occlusion this frame
     std::unique_ptr<Rhi::Pipeline> m_ao_apply;
     bool m_ao_apply_failed = false;
+    // Ray-traced sun shadows for titles lit per draw from constants (RtSunDraw): as the
+    // occlusion, once a tile's base pass is drawn.
+    void RtSunDraw(bool base_pass, bool blended, const Rhi::Rect& scissor, float width, float height);
+    bool m_sun_pending = false;
+    Rhi::Rect m_sun_rect;
+    uint64_t m_sun_done_frame = 0;
+    std::vector<Rhi::Rect> m_sun_done;
+    std::unique_ptr<Rhi::Pipeline> m_sun_apply;
+    bool m_sun_apply_failed = false;
+    uint64_t m_sun_passes = 0;
     bool m_rt_shadows = false;
     std::function<void()> m_settings_applier; // SetSettingsApplier
     uint32_t m_settings_generation = 0;

@@ -174,10 +174,64 @@ tracing on, each captured draw takes its emitted light from it, unless a materia
 * **Note:** every BLAS geometry is built opaque (`RayGeometry::opaque` is never cleared). Alpha
   only comes in through opacity micromaps where the device has them.
 
+## Round 57: the sun in the ray-traced passes
+
+### What blocked the sun
+
+* A new view, `--rt-view sun`, traces each pixel's ray to the frame's first directional light:
+  * lit surfaces are grey (0.3 + 0.7 n.l);
+  * blocked ones take the colour of the draw that blocks them (dimmed with distance);
+  * surfaces facing away are dark blue.
+* In Big Bumpin' and Sneak King the sky dome blocked the sun everywhere. Sneak King's dome
+  reaches about 20,000 units from the eye on every side; its terrain and forest reach about
+  4,400 at most. The ray origin and bias (0.05 along the normal) were not at fault.
+* **Sky rule** (RtScene::UpdateStaticCache): from each draw's world bounds, a draw that
+  surrounds the eye (its bounds hold it on all sides and above) is the dome when its smallest
+  reach is over 2% of the far plane and over twice the next such draw's. The far plane now
+  comes from both roots of the inverted projection (RtScene::FarPlane).
+  * The dome is left out of the frame's BLAS ("1 sky left out" in the RT log).
+  * Big Bumpin' match: 86 of 87 draws in (far plane 25,001). Sneak King first level: 107 draws.
+  * Pocketbike Racer: no dome found (far plane 2,249); its sky is not around the eye.
+* With the dome out, Big Bumpin's arena floor is lit, with shadows from its walls and cars.
+  Sneak King's ground is lit, with shadows from the trees and characters.
+
+### Directional lights in shadows, GI and ReSTIR
+
+* **Shadows (RtShadows, hard and SIGMA soft):** these titles have no light passes or shadow
+  volumes for the traced shadows to replace. Their sun is in each vertex's colour. So for titles
+  with register light layouts (patches/<game>/scene_lights.cpp), CommandProcessor::RtSunDraw
+  runs once a tile's base pass is drawn, like the occlusion pass:
+  * It traces the frame's first directional light through TraceShadows (the last frame's lights
+    stand in until this frame's are collected).
+  * Where the sun is blocked it scales the colour by 1 - 0.55. That share of a lit surface's
+    light is an estimate, because the constants do not separate the sun from the ambient.
+  * Surfaces facing away from the sun are left as they are.
+* TraceShadows takes a directional light as a point 10^6 units back along its direction, with
+  w = -1 marking it. The shaders skip surfaces facing away. The SIGMA light radius is the sun's
+  angular radius (0.27 degrees) at that distance.
+* **GI, ReSTIR GI and the radiance cache:** LightAt (kGiShader) now gives a directional light its
+  n.l, with its shadow ray toward the sun.
+
+### Ray-traced passes against raster, 21:9 (1696x720), RTX 5090
+
+| Game | Raster | RtShadows hard | + SIGMA soft | All passes (NRD) | All + DLSS RR (Quality) |
+|---|---|---|---|---|---|
+| Big Bumpin' match | 102.5 fps, GPU 1.12 ms | 121.2, 2.05 ms | 111.7, 2.14 ms | 107.5, 2.64 ms | 107.8, 3.61 ms |
+| Sneak King first level | 171.4, 0.34 ms | 146.1, 1.24 ms | 143.9, 1.35 ms | 137.0, 1.81 ms | 137.6, 2.83 ms |
+| Pocketbike Racer race | 71.9, 0.58 ms | 63.9, 1.38 ms | 60.3, 1.47 ms | 62.4, 1.76 ms | 60.1, 2.69 ms |
+
+"All passes" is RtShadows, RtAo, RtReflections and RtGi (ReSTIR, NRD ReBLUR and SIGMA). Each fps
+figure is the game's last 10-second log line, which follows the game's own pacing. The GPU time is
+the RT cost. The DLSS RR runs render at 1131x480.
+
+* Pocketbike Racer's race is at night. Its first directional light is the moon, so the 0.55
+  share is too strong there; a per-title share is a follow-up.
+* Sneak King's forest puts much of the ground in canopy shadow, so the level is darker with
+  shadows on than in raster.
+
 ## Next
 
-* **Directional lights in the ray-traced passes:** shadows, GI and ReSTIR skip them today. They
-  need a sky-dome rule, such as the far-plane bound the lights view uses.
-* **Sneak King's static cache:** take alpha-tested draws whose alpha test cannot cut (an opaque
-  texture).
+* **Sun share per title:** Pocketbike Racer's moon needs a smaller share than the day scenes.
+* **Static cache:** Sneak King's alpha-tested draws with opaque textures; Big Bumpin's shared
+  meshes.
 * **Spot lights** in Big Bumpin' and Sneak King: find a scene that has one.

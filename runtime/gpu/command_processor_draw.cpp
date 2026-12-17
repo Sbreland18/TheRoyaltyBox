@@ -1278,6 +1278,10 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     if ((m_rt_ao || m_rt_gi) && m_observer != nullptr)
         RtAoDraw(desc.depth_write && !desc.blend && desc.write_mask != 0 && (scene_draw || SceneCameraDraw()),
                  desc.blend && desc.write_mask != 0, scissor, RW, RH);
+    // Ray-traced sun shadows (titles lit from draw constants: no light passes or volumes).
+    if (m_rt_shadows && m_observer != nullptr && !Video::LightRegisterLayouts().empty())
+        RtSunDraw(desc.depth_write && !desc.blend && desc.write_mask != 0 && (scene_draw || SceneCameraDraw()),
+                  desc.blend && desc.write_mask != 0, scissor, RW, RH);
     // Ray-traced shadows: shadow volumes whose stencil the traced pass has written are not drawn.
     if (m_rt_shadows && m_observer != nullptr && RtShadowDraw(desc, depth_control, stencil_ref, vs_constants, scissor, RW, RH))
         return; // VERIFIED_NOOP: the traced stencil pass wrote what this shadow volume would have.
@@ -4053,6 +4057,134 @@ bool CommandProcessor::MakeTraceQuery(const Rhi::Rect& rect, float width, float 
         return false;
     query.depth = m_scene.CopyDepthForShadows(*m_depth, rect, uint32_t(width), uint32_t(height));
     return query.depth != nullptr;
+}
+
+// Ray-traced sun shadows for the titles lit per draw from their constants (Big Bumpin', Sneak
+// King, Pocketbike Racer: patches/<game>/scene_lights.cpp). Their sun is in each vertex's
+// colour, with no shadow of its own (Big Bumpin' and Sneak King draw a blob or projected
+// shadow under the characters), so once a tile's base pass is drawn (as the occlusion,
+// RtAoDraw) the frame's first directional light is traced from every pixel (TraceShadows: hard,
+// or soft through SIGMA with RtSoftShadows) and the colour where it is blocked is scaled by
+// 1 - kSunShare: the sun's part of a lit surface's light, which the constants do not separate
+// from the rest (an estimate: in Sneak King's first level the sun is 1.0 against an ambient of
+// about 0.6). Surfaces facing away from the sun are left as they are.
+void CommandProcessor::RtSunDraw(bool base_pass, bool blended, const Rhi::Rect& scissor, float width, float height)
+{
+    constexpr float kSunShare = 0.55f;
+    if (base_pass)
+    {
+        m_sun_pending = true;
+        m_sun_rect = scissor;
+        return;
+    }
+    if (!m_sun_pending || !blended || m_scene_resolved)
+        return;
+    m_sun_pending = false;
+    const uint64_t frame = m_last_swap + 1;
+    if (m_sun_done_frame != frame)
+    {
+        m_sun_done_frame = frame;
+        m_sun_done.clear();
+    }
+    for (const Rhi::Rect& r : m_sun_done)
+        if (r.left <= m_sun_rect.left && r.top <= m_sun_rect.top && r.right >= m_sun_rect.right && r.bottom >= m_sun_rect.bottom)
+            return; // this tile has its shadows
+    m_sun_done.push_back(m_sun_rect);
+    if (m_sun_apply_failed || m_rt == nullptr)
+        return;
+    if (m_shadow_lights_frame != frame)
+    {
+        m_shadow_lights_frame = frame;
+        Video::GetSceneLights(frame, m_shadow_lights);
+        m_shadow_camera = Video::GetSceneCamera(frame, m_shadow_camera_data) &&
+                          SceneBuffers::ClipToEyeRelativeWorld(m_shadow_camera_data, m_shadow_clip_to_world);
+    }
+    // This frame's lights are added at its end (CollectRegisterLights); the last frame's
+    // stand in (the sun does not move).
+    std::vector<Video::SceneLight> last;
+    Video::GetSceneLights(m_last_swap, last);
+    Video::SceneLight sun_light;
+    const Video::SceneLight* sun = nullptr;
+    for (const Video::SceneLight& l : m_shadow_lights.empty() ? last : m_shadow_lights)
+        if (l.type == Video::SceneLight::Type::Directional)
+        {
+            sun_light = l;
+            sun = &sun_light;
+            break;
+        }
+    if (sun == nullptr)
+        return;
+    if (m_sun_apply == nullptr)
+    {
+        static const char kVertex[] = R"HLSL(
+float4 main(uint id : SV_VertexID) : SV_Position
+{
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+)HLSL";
+        static const char kPixel[] = R"HLSL(
+cbuffer SharedConstants : register(b2, space4)
+{
+    uint g_Mask, g_Pad0, g_Pad1, g_Pad2;
+    float4 g_Share;
+};
+Texture2D<float4> g_Textures[] : register(t0, space0);
+float4 main(float4 pos : SV_Position) : SV_Target
+{
+    const float blocked = saturate(g_Textures[g_Mask].Load(int3(int2(pos.xy), 0)).r);
+    return float4((1.0 - g_Share.x * blocked).xxx, 1.0);
+}
+)HLSL";
+        static std::vector<uint8_t> s_vs, s_ps;
+        std::string error;
+        if (!m_device->CompileShader(kVertex, false, s_vs, error) || !m_device->CompileShader(kPixel, true, s_ps, error))
+        {
+            LOG_GPU(ERROR, "Ray-traced sun shadows: shader compilation failed:\n%s", error.c_str());
+            m_sun_apply_failed = true;
+            return;
+        }
+        Rhi::PipelineDesc desc;
+        desc.vertex_shader = &s_vs;
+        desc.pixel_shader = &s_ps;
+        desc.color_format = m_rt->GetFormat();
+        desc.write_mask = 0x7; // RGB
+        desc.blend = true;     // colour * (1 - share * blocked)
+        desc.src = Rhi::BlendFactor::Zero;
+        desc.dst = Rhi::BlendFactor::SrcColor;
+        desc.src_alpha = Rhi::BlendFactor::Zero;
+        desc.dst_alpha = Rhi::BlendFactor::One;
+        desc.depth_format = Rhi::Format::D32_FLOAT_S8;
+        m_sun_apply = m_device->CreatePipeline(desc);
+        if (m_sun_apply == nullptr)
+        {
+            m_sun_apply_failed = true;
+            return;
+        }
+    }
+    TraceQuery query;
+    query.light = *sun;
+    query.soft = m_rt_soft_shadows;
+    query.light_radius = 0.0f; // TraceShadows gives the sun its own
+    if (!MakeTraceQuery(m_sun_rect, width, height, query))
+        return;
+    Rhi::Texture* mask = m_observer->TraceShadows(query);
+    if (mask == nullptr)
+        return;
+    Rhi::ScopedMarker marker(*m_device, "Ray-traced sun shadows: apply");
+    uint32_t shared[8] = {m_device->TextureIndex(*mask, Rhi::Swizzle{}), 0, 0, 0};
+    const float share = kSunShare;
+    memcpy(&shared[4], &share, 4);
+    m_device->SetRenderTarget(*m_rt, m_depth.get());
+    m_device->SetViewport(0.0f, 0.0f, width, height);
+    m_device->SetScissor(m_sun_rect.left, m_sun_rect.top, m_sun_rect.right, m_sun_rect.bottom);
+    m_device->SetPipeline(*m_sun_apply);
+    m_device->SetConstants(Rhi::ConstantBlock::Shared, shared, sizeof(shared));
+    m_device->Draw(3);
+    if ((m_sun_passes++ % 600) == 0)
+        LOG_GPU(INFO, "Ray-traced sun shadows: frame %llu, %s, rectangle %d,%d-%d,%d, direction (%.2f, %.2f, %.2f)",
+                static_cast<unsigned long long>(frame), query.soft ? "soft (SIGMA)" : "hard", m_sun_rect.left, m_sun_rect.top,
+                m_sun_rect.right, m_sun_rect.bottom, sun->direction[0], sun->direction[1], sun->direction[2]);
 }
 
 void CommandProcessor::RtAoDraw(bool base_pass, bool blended, const Rhi::Rect& scissor, float width, float height)
