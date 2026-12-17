@@ -72,12 +72,112 @@ no lights. Each game needs a light patch, built on what is below.
   (0.9, 0, 0.3). The attenuation register holds a per-object value (9.7-11.9 in w). No point
   lights were active in that frame; street lights and headlights did not show up as lights.
 
+## Round 56: the lights, emitters and geometry for ray tracing
+
+### Lights (`patches/<game>/scene_lights.cpp`)
+
+Each title says where its draws keep their lights (`Video::SetLightRegisterLayouts`). The patch
+hooks the code that sets the lights up and checks a hash gate of quoted instructions (and, for
+Big Bumpin' and Sneak King, the parameter names) once.
+
+With ray tracing on, the command processor reads each scene-camera draw's vertex constants
+(`CollectRegisterLights`) and checks them:
+
+* counts are whole and within the slots;
+* directions are unit length with w 0;
+* positions have w 1;
+* colours are 0 to 16.
+
+It merges the same light across draws (directions within 0.03 rad, positions within 1 unit;
+the brightest colour stays) and adds the frame's lights at its end (`Video::AddSceneLight`).
+
+* **Big Bumpin' and Sneak King** (`blitzware_common/engine_scene_lights.*`):
+  * There are two layouts:
+    * the level packages' shaders: `cNoofLights` c9, `dirLights` c10, `pointLights` c14
+      (Sneak King: c12);
+    * the executable's: c4 / c6 / c10.
+  * `dirLights` points at the light. The point lights carry no radius; the patch gives them
+    2500 units (Big Bumpin') or 1000 (Sneak King).
+  * Spot slots are not read: no draw had one, and their layout is not known.
+* **Pocketbike Racer:**
+  * light0-3 are at c22-c33. A zero colour means an unused slot; w 0 is directional, giving
+    the direction the light travels.
+  * The lights are in the object's space: the generated shaders take `dot(light_pos,
+    -unpacked_normal)`. Each slot goes to world space through `model_screen_matrix` (c4-c7)
+    and the inverse of the scene camera's `world_to_clip`. Draws whose result is not affine
+    are skipped (another camera's).
+  * A merged light that fewer than a tenth of the most-seen light's draws had is dropped.
+    Some draws are drawn through another camera, and they give the three lights turned.
+  * The point slots (w 1) are not taken. The only ones are on a few draws near the start line,
+    in the sun's colour, a few units from the world origin: not lamps.
+
+Measured (`--rt-view lights`, the RT light log, 21:9):
+
+| Title | Scene | Lights each frame |
+|---|---|---|
+| Big Bumpin' | match (The Deep) | 1 directional (to the light (0.11, 0.23, -0.97), colour (0.95, 0.95, 0.91)) and 4 point lights at y 400-1565 |
+| Sneak King | first level | 1 directional: the sun, travelling (0.57, -0.60, -0.56), colour (1.0, 0.75, 0.61). The engine's own vertex-lit shader has it at half that colour; it is merged into one |
+| Pocketbike Racer | race | 3 directional, colour (0.38, 0.22, 0.13), travelling (0.65, -0.70, -0.30), (0.35, -0.02, -0.94), (0.94, -0.02, 0.35) |
+
+The lights debug view now shades directional lights. Their shadow ray stops at a quarter of the
+far plane, because Big Bumpin's and Sneak King's sky domes are depth-writing draws in the scene
+structures. A shadowed surface keeps a quarter of the light. In Sneak King's first level and
+Big Bumpin's arena the sun's ray is still blocked everywhere within that reach, by the dome,
+the canopy or the arena roof (not yet told apart), so the lights view shows them at that
+quarter. Pocketbike Racer's race is lit and shadowed. The ray-traced shadow, GI and ReSTIR passes still skip
+directional lights ("directional: not yet").
+
+### Emitters
+
+`Video::SetEmissiveSources` names either a vertex register or a pixel-shader constant. With ray
+tracing on, each captured draw takes its emitted light from it, unless a material override sets
+`Emissive`.
+
+* **Big Bumpin':**
+  * The packages' "radiant emittance" materials use a float4 `cRadiantEmittance` (c4 or c8 by
+    shader) and a `radiantEmittanceMap`. Examples: `ma_radiantemittance_glow`,
+    `ma_lightmapspecularradiantemittance_lightbox` / `_stallhighbloom`,
+    `ma_specularnormalsradiantemittance_metalwithlightspuckonly`,
+    `ma_skinnedspecularradiantemittance_rides...`, `ma_alpharadiantemittance_stars` / `_moon`.
+  * The renderer indexes the D3D shader containers in `Packages\` by microcode hash, once in
+    the background (149 pixel containers, 9 with the constant). It reads the constant from the
+    pixel constants.
+  * The container is not next to the microcode IM_LOAD reads.
+  * Match: 1 emissive draw a frame.
+* **Pocketbike Racer:**
+  * The generated vertex shaders start from `material_emissive` c15
+    (`total_diffuse = material_emissive`).
+  * A third of a race's draws have one, nearly all grey (0.13-0.5, w 0.5): the materials' own
+    ambient. Only a full one (brightest channel at least 0.95) is taken: 4-8 draws a frame.
+    Which objects these are was not identified.
+* **Sneak King:** none found. The executable names `cRadiantEmittance`, but no shader
+  (executable or packages) declares it.
+* **Arena rigs, street lights, headlights and lamps:** not marked. They have no emissive term
+  of their own; they are in the light maps or the lit textures. Texture identities
+  (`--dump-textures` and a `<identity>.ini`) are the way to mark them.
+
+### Geometry
+
+* The per-frame BLAS (opaque and alpha-tested) and the static cache run with ray tracing on.
+  The RT log now gives the TLAS's instances by mask (1 opaque, 2 alpha-tested, 4 cached) and
+  the cache's candidates per frame.
+* **Big Bumpin':**
+  * 86 draws: 19 are their mesh's only draw, and only 1 stays still for 30 frames. The bumper
+    cars move, and bob by about 0.9 units.
+  * The arena is drawn as repeated shared meshes, which the cache does not keep.
+  * 0-1 cached instances a frame.
+* **Sneak King:**
+  * Every draw has alpha test on (RB_COLORCONTROL), and the cache keeps opaque draws only, so
+    nothing is cached.
+  * All its geometry is in the alpha-tested BLAS.
+* **Pocketbike Racer:** up to 5 cached chunks in a race.
+* **Note:** every BLAS geometry is built opaque (`RayGeometry::opaque` is never cleared). Alpha
+  only comes in through opacity micromaps where the device has them.
+
 ## Next
 
-* **Per game:** hand the frame's lights to `Video::AddSceneLight`, with their positions in world
-  space:
-  * Big Bumpin' and Sneak King: from the dynamic-light constants, or from their writer.
-  * Pocketbike Racer: from c22-c33.
-* **Find the emitters that are not lights,** such as Big Bumpin's arena light rigs and Pocketbike
-  Racer's street lights and headlights. They are probably baked into the light maps or drawn as
-  emissive geometry, and are candidates for emissive materials (`MaterialOverrides`).
+* **Directional lights in the ray-traced passes:** shadows, GI and ReSTIR skip them today. They
+  need a sky-dome rule, such as the far-plane bound the lights view uses.
+* **Sneak King's static cache:** take alpha-tested draws whose alpha test cannot cut (an opaque
+  texture).
+* **Spot lights** in Big Bumpin' and Sneak King: find a scene that has one.
