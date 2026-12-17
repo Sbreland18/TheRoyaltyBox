@@ -307,4 +307,12 @@ mod tests {
         assert!(apply(&root, &upstream, "v0.2.0").is_err());
         assert_eq!(fs::read_to_string(upstream.join("a.txt")).unwrap(), "fifth");
     }
+
+    #[test]
+    fn download_page_names_this_version() {
+        // web/index.html states the version it offers; it must match Cargo.toml's.
+        let page = include_str!("../web/index.html");
+        let want = format!("<span id=\"version\">{}</span>", env!("CARGO_PKG_VERSION"));
+        assert!(page.contains(&want), "web/index.html does not say version {}", env!("CARGO_PKG_VERSION"));
+    }
 }

@@ -11,7 +11,7 @@
 # Install copies the AppImage and Run Portable keeps its data beside it.
 # Run-time requirement: libxkbcommon-x11 (Debian/Ubuntu: libxkbcommon-x11-0), loaded by Slint's
 # window layer; desktop distributions and SteamOS normally have it (a minimal Ubuntu does not).
-# Packaged for v1.0.0 (first: v0.1.0) with appimagetool 1.9.1 (docs/third-party-licenses.md).
+# Packaged for v0.1.0 (the first release) with appimagetool 1.9.1 (docs/third-party-licenses.md).
 # The launcher links against the system's fontconfig, X11/xkbcommon and (at run time, through
 # the loader) libvulkan.so.1; those come from the user's distribution, not the AppImage.
 set -eu
