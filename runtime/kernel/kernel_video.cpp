@@ -957,6 +957,50 @@ void Video::AddSceneLight(uint64_t frame, const SceneLight& light)
         slot.lights.push_back(light);
 }
 
+namespace
+{
+    std::vector<Video::LightRegisterLayout> g_light_layouts;
+    std::vector<Video::LightRegisterLayout> g_light_layouts_set;
+    std::atomic<bool> g_light_layouts_changed{false};
+    std::mutex g_light_layout_mutex;
+    std::vector<Video::EmissiveSource> g_emissive, g_emissive_set;
+    std::atomic<bool> g_emissive_changed{false};
+}
+
+void Video::SetEmissiveSources(const std::vector<EmissiveSource>& sources)
+{
+    std::lock_guard lock(g_light_layout_mutex);
+    g_emissive_set = sources;
+    g_emissive_changed = true;
+}
+
+const std::vector<Video::EmissiveSource>& Video::EmissiveSources()
+{
+    if (g_emissive_changed.exchange(false))
+    {
+        std::lock_guard lock(g_light_layout_mutex);
+        g_emissive = g_emissive_set;
+    }
+    return g_emissive;
+}
+
+void Video::SetLightRegisterLayouts(const std::vector<LightRegisterLayout>& layouts)
+{
+    std::lock_guard lock(g_light_layout_mutex);
+    g_light_layouts_set = layouts;
+    g_light_layouts_changed = true;
+}
+
+const std::vector<Video::LightRegisterLayout>& Video::LightRegisterLayouts()
+{
+    if (g_light_layouts_changed.exchange(false))
+    {
+        std::lock_guard lock(g_light_layout_mutex);
+        g_light_layouts = g_light_layouts_set;
+    }
+    return g_light_layouts;
+}
+
 void Video::GetSceneLights(uint64_t frame, std::vector<SceneLight>& out)
 {
     std::lock_guard lock(g_scene_light_mutex);

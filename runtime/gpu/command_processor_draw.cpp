@@ -17,6 +17,7 @@
 #include "log.h"
 #include "photo_mode.h"
 #include "port_config.h"
+#include "vfs.h"
 
 #include <chrono>
 #include <algorithm>
@@ -26,6 +27,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <iterator>
 #include <numeric>
 #include <optional>
 
@@ -1422,7 +1425,10 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     // Ray tracing: opaque scene geometry (scene_capture.h).
     if (m_observer != nullptr && g.gpu && (prim == 0x04 || prim == 0x06) && desc.depth_write && !desc.blend &&
         (scene_draw || SceneCameraDraw()))
-        CaptureDraw(g, vs, prim, vs_constants, shared, (spec & 2) != 0);
+        CaptureDraw(g, vs, prim, vs_constants, ps_constants, shared, (spec & 2) != 0);
+    // Ray tracing: the lights of titles that light each draw from its constants.
+    if (m_observer != nullptr && prim != 0x08 && SceneCameraDraw())
+        CollectRegisterLights(vs_constants);
     if (m_show_draw != 0 && m_draw_in_frame == m_show_draw)
     {
         if (m_draw_snapshot == nullptr)
@@ -1472,6 +1478,231 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     }
 }
 
+
+// The lights a draw's vertex constants hold (Video::LightRegisterLayout, set by the title's
+// patches/<game>/scene_lights.cpp), each added once a frame. A layout is taken only if every
+// value looks like one: whole counts within the slots, unit directions, colours 0 to 16.
+namespace
+{
+// Gauss-Jordan with partial pivoting; false if singular.
+bool InvertMatrix4(const double (&m)[16], double (&out)[16])
+{
+    double a[4][8];
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 8; c++)
+            a[r][c] = c < 4 ? m[r * 4 + c] : (c - 4 == r ? 1.0 : 0.0);
+    for (int c = 0; c < 4; c++)
+    {
+        int pivot = c;
+        for (int r = c + 1; r < 4; r++)
+            if (std::fabs(a[r][c]) > std::fabs(a[pivot][c]))
+                pivot = r;
+        if (std::fabs(a[pivot][c]) < 1e-12)
+            return false;
+        for (int k = 0; k < 8; k++)
+            std::swap(a[c][k], a[pivot][k]);
+        const double d = a[c][c];
+        for (int k = 0; k < 8; k++)
+            a[c][k] /= d;
+        for (int r = 0; r < 4; r++)
+            if (r != c)
+            {
+                const double f = a[r][c];
+                for (int k = 0; k < 8; k++)
+                    a[r][k] -= f * a[c][k];
+            }
+    }
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++)
+            out[r * 4 + c] = a[r][c + 4];
+    return true;
+}
+} // namespace
+
+void CommandProcessor::CollectRegisterLights(const uint32_t* vs_constants)
+{
+    const std::vector<Video::LightRegisterLayout>& layouts = Video::LightRegisterLayouts();
+    if (layouts.empty())
+        return;
+    const uint64_t frame = m_last_swap + 1;
+    if (m_register_lights_frame != frame)
+    {
+        m_register_lights_frame = frame;
+        m_register_lights.clear();
+        m_register_light_draws.clear();
+        m_register_light_object.clear();
+        // Clip to world (for lights in an object's space): the scene camera's world_to_clip, inverted.
+        Video::SceneCamera camera;
+        m_register_clip_ok = false;
+        if (Video::GetSceneCamera(frame, camera))
+        {
+            double w[16];
+            for (int i = 0; i < 16; i++)
+                w[i] = camera.world_to_clip[i];
+            m_register_clip_ok = InvertMatrix4(w, m_register_clip_to_world);
+        }
+    }
+    auto reg = [&](uint32_t n, float out[4]) {
+        if (n < 256)
+            memcpy(out, &vs_constants[4 * n], 16);
+        else
+            out[0] = out[1] = out[2] = out[3] = 0.0f;
+    };
+    auto colour_ok = [](const float c[4]) {
+        return c[0] >= 0.0f && c[1] >= 0.0f && c[2] >= 0.0f && c[0] <= 16.0f && c[1] <= 16.0f && c[2] <= 16.0f &&
+               c[0] + c[1] + c[2] > 0.0f;
+    };
+    auto unit = [](const float d[4]) {
+        const float l = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        return l > 0.81f && l < 1.21f;
+    };
+    std::vector<Video::SceneLight> found;
+    // Object space to world: clip_to_world * object_to_clip (the draw's rows), an affine 3x4.
+    double object_to_world[12] = {};
+    bool object_space = false;
+    auto to_world = [&](const float in[3], float out[3], bool position) {
+        for (int r = 0; r < 3; r++)
+            out[r] = object_space ? float(object_to_world[r * 4] * in[0] + object_to_world[r * 4 + 1] * in[1] +
+                                          object_to_world[r * 4 + 2] * in[2] + (position ? object_to_world[r * 4 + 3] : 0.0))
+                                  : in[r];
+    };
+    auto directional = [&](const float d[4], const float c[4], bool to_light) {
+        Video::SceneLight l;
+        l.type = Video::SceneLight::Type::Directional;
+        float w[3];
+        to_world(d, w, false);
+        const float len = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+        for (int i = 0; i < 3; i++)
+            l.direction[i] = (to_light ? -w[i] : w[i]) / len, l.colour[i] = c[i];
+        found.push_back(l);
+    };
+    auto point = [&](const float p[4], const float c[4], float radius) {
+        Video::SceneLight l;
+        l.type = Video::SceneLight::Type::Point;
+        to_world(p, l.position, true);
+        for (int i = 0; i < 3; i++)
+            l.colour[i] = c[i];
+        l.inv_radius = radius > 0.0f ? 1.0f / radius : 0.0f;
+        found.push_back(l);
+    };
+    for (const Video::LightRegisterLayout& layout : layouts)
+    {
+        found.clear();
+        object_space = layout.object_to_clip_base != 0;
+        if (object_space)
+        {
+            if (!m_register_clip_ok)
+                continue;
+            float m[16];
+            for (uint32_t r = 0; r < 4; r++)
+                reg(layout.object_to_clip_base + r, &m[r * 4]);
+            double full[16] = {};
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 4; c++)
+                    for (int k = 0; k < 4; k++)
+                        full[r * 4 + c] += m_register_clip_to_world[r * 4 + k] * double(m[k * 4 + c]);
+            // Affine (bottom row 0 0 0 1) if the draw is in the scene camera's space; else
+            // (reflections, shadow passes, the 2D overlay) its lights are not taken.
+            const double s = full[15];
+            if (std::fabs(s) < 1e-9 || std::fabs(full[12] / s) + std::fabs(full[13] / s) + std::fabs(full[14] / s) > 1e-3)
+                continue;
+            for (int i = 0; i < 12; i++)
+                object_to_world[i] = full[i] / s;
+        }
+        bool ok = true;
+        float a[4], b[4];
+        if (layout.kind == Video::LightRegisterLayout::Kind::Counted)
+        {
+            float n[4];
+            reg(layout.count_register, n);
+            const uint32_t counts[2] = {uint32_t(n[0]), uint32_t(n[1])};
+            if (n[0] != float(counts[0]) || n[1] != float(counts[1]) || n[0] < 0.0f || n[1] < 0.0f || n[2] < 0.0f || n[3] != 0.0f ||
+                n[2] != std::floor(n[2]) || counts[0] > layout.directional_max || counts[1] > layout.point_max || n[0] + n[1] == 0.0f)
+                continue;
+            for (uint32_t i = 0; i < counts[0] && ok; i++)
+            {
+                reg(layout.directional_base + 2 * i, a), reg(layout.directional_base + 2 * i + 1, b);
+                ok = unit(a) && a[3] == 0.0f && colour_ok(b);
+                if (ok)
+                    directional(a, b, layout.direction_to_light);
+            }
+            for (uint32_t i = 0; i < counts[1] && ok; i++)
+            {
+                reg(layout.point_base + 3 * i, a), reg(layout.point_base + 3 * i + 1, b);
+                ok = a[3] == 1.0f && colour_ok(b);
+                if (ok)
+                    point(a, b, layout.point_radius);
+            }
+        }
+        else
+        {
+            for (uint32_t i = 0; i < layout.slot_count && ok; i++)
+            {
+                reg(layout.slot_base + 3 * i, b), reg(layout.slot_base + 3 * i + 1, a);
+                if ((b[0] == 0.0f && b[1] == 0.0f && b[2] == 0.0f) || (a[3] == 1.0f && layout.point_radius <= 0.0f))
+                    continue; // unused slot, or a point light where the layout takes none
+                ok = colour_ok(b) && ((a[3] == 0.0f && unit(a)) || a[3] == 1.0f);
+                if (ok && a[3] == 0.0f)
+                    directional(a, b, layout.direction_to_light);
+                else if (ok)
+                    point(a, b, layout.point_radius);
+            }
+        }
+        if (!ok || found.empty())
+            continue;
+        // Merged by place: the same light reaches several shaders (in Sneak King the sun is in
+        // the engine's vertex-lit shader at half the level shader's colour): the brightest stays.
+        for (const Video::SceneLight& l : found)
+        {
+            Video::SceneLight* same = nullptr;
+            for (size_t k = 0; k < m_register_lights.size(); k++)
+            {
+                Video::SceneLight& e = m_register_lights[k];
+                if (e.type != l.type)
+                    continue;
+                const bool match = l.type == Video::SceneLight::Type::Directional
+                                       ? e.direction[0] * l.direction[0] + e.direction[1] * l.direction[1] + e.direction[2] * l.direction[2] > 0.9995f
+                                       : std::fabs(e.position[0] - l.position[0]) + std::fabs(e.position[1] - l.position[1]) +
+                                                 std::fabs(e.position[2] - l.position[2]) < 1.0f;
+                if (match)
+                {
+                    same = &e;
+                    m_register_light_draws[k]++;
+                    break;
+                }
+            }
+            if (same == nullptr)
+            {
+                if (m_register_lights.size() < Video::kMaxSceneLights)
+                    m_register_lights.push_back(l), m_register_light_draws.push_back(1),
+                        m_register_light_object.push_back(object_space ? 1 : 0);
+            }
+            else if (l.colour[0] + l.colour[1] + l.colour[2] > same->colour[0] + same->colour[1] + same->colour[2])
+                memcpy(same->colour, l.colour, sizeof(l.colour));
+        }
+        return; // one layout per draw
+    }
+}
+
+void CommandProcessor::FlushRegisterLights(uint64_t frame)
+{
+    if (m_register_lights_frame != frame)
+        return;
+    // An object-space light few of the frame's lit draws had is left out: draws in another
+    // camera's space (Pocketbike Racer: objects drawn through a camera other than the frame's)
+    // give the frame's lights turned. Kept: those at least a tenth of the most-seen one's
+    // draws. World-space lights are all kept (a point light reaches only the draws near it).
+    uint32_t most = 0;
+    for (size_t i = 0; i < m_register_lights.size(); i++)
+        if (m_register_light_object[i] != 0)
+            most = std::max(most, m_register_light_draws[i]);
+    for (size_t i = 0; i < m_register_lights.size(); i++)
+        if (m_register_light_object[i] == 0 || m_register_light_draws[i] * 10 >= most)
+            Video::AddSceneLight(frame, m_register_lights[i]);
+    m_register_lights.clear();
+    m_register_light_draws.clear();
+    m_register_light_object.clear();
+}
 
 uint32_t CommandProcessor::BindTexture(uint32_t n, uint32_t& sampler, uint32_t& kind)
 {
@@ -2349,8 +2580,126 @@ const CommandProcessor::CompiledShader* CommandProcessor::GetMotionShader(bool p
     return c.ok ? &c : nullptr;
 }
 
+namespace
+{
+// The disc's D3D shader containers (Packages\*: flags 0x102A1000 pixel, +4 the header's size,
+// +8 the microcode's, the microcode after the header) whose constant table
+// (D3DXSHADER_CONSTANTTABLE in the header, big-endian: size 0x1C, creator, version
+// 0xFFFF0300, count, entries at +28 of 20 bytes: name offset, register set (2 = float), index)
+// has a float constant `name`: microcode hash (FNV-1a 64 over its bytes, as LoadShader) ->
+// its register.
+std::unordered_map<uint64_t, int32_t> IndexPackageConstant(std::filesystem::path dir, std::string name)
+{
+    std::unordered_map<uint64_t, int32_t> out;
+    std::error_code ec;
+    auto be = [](const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; };
+    size_t files = 0, containers = 0;
+    for (auto it = std::filesystem::recursive_directory_iterator(dir, ec); !ec && it != std::filesystem::recursive_directory_iterator();
+         it.increment(ec))
+    {
+        if (!it->is_regular_file(ec) || it->file_size(ec) > (512u << 20))
+            continue;
+        std::ifstream f(it->path(), std::ios::binary);
+        std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        files++;
+        static const uint8_t kFlags[4] = {0x10, 0x2A, 0x10, 0x00};
+        for (auto at = d.begin(); (at = std::search(at, d.end(), kFlags, kFlags + 4)) != d.end(); ++at)
+        {
+            const size_t a = size_t(at - d.begin());
+            if (a + 12 > d.size())
+                break;
+            const uint32_t header = be(&d[a + 4]), micro = be(&d[a + 8]);
+            if (header < 36 || header > 0x10000 || micro == 0 || micro > 0x10000 || (micro % 4) != 0 || a + header + micro > d.size())
+                continue;
+            containers++;
+            for (size_t t = a + 8; t + 28 <= a + header; t += 4)
+            {
+                if (be(&d[t]) != 0x1C || be(&d[t + 8]) != 0xFFFF0300 || be(&d[t + 16]) != 28)
+                    continue;
+                const uint32_t n = be(&d[t + 12]);
+                for (uint32_t i = 0; i < n && i < 256 && t + 28 + 20 * (i + 1) <= a + header; i++)
+                {
+                    const uint8_t* e = &d[t + 28 + 20 * i];
+                    const size_t name_at = t + be(e);
+                    if ((be(e + 4) >> 16) != 2 || name_at + name.size() + 1 > a + header ||
+                        memcmp(&d[name_at], name.c_str(), name.size() + 1) != 0)
+                        continue;
+                    uint64_t h = 0xCBF29CE484222325ull;
+                    for (size_t k = 0; k < micro; k++)
+                        h = (h ^ d[a + header + k]) * 0x100000001B3ull;
+                    out[h] = int32_t(be(e + 4) & 0xFFFF);
+                }
+                break;
+            }
+        }
+    }
+    LOG_GPU(INFO, "Emissive: %zu pixel shaders with %s in %zu shader containers of %zu files in %s", out.size(), name.c_str(), containers,
+            files, dir.string().c_str());
+    return out;
+}
+} // namespace
+
+// A pixel shader's constant by name (Video::EmissiveSources), from the packages' index; -1 if
+// it has none (or the index is still being built).
+int32_t CommandProcessor::PixelConstantRegister(Shader& s, const char* name)
+{
+    if (s.emissive_register != -2)
+        return s.emissive_register;
+    if (name == nullptr)
+        return s.emissive_register = -1;
+    if (m_package_constants_state == 0)
+    {
+        m_package_constants_state = 1;
+        std::filesystem::path dir;
+        if (!Vfs::Resolve("d:\\Packages", dir))
+            m_package_constants_state = 2;
+        else
+            m_package_constants_future = std::async(std::launch::async, IndexPackageConstant, dir, std::string(name));
+    }
+    if (m_package_constants_state == 1)
+    {
+        if (m_package_constants_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return -1;
+        m_package_constants = m_package_constants_future.get();
+        m_package_constants_state = 2;
+    }
+    const auto it = m_package_constants.find(s.hash);
+    return s.emissive_register = it != m_package_constants.end() ? it->second : -1;
+}
+
+bool CommandProcessor::DrawEmissive(const uint32_t* vs_constants, const uint32_t* ps_constants, float (&out)[3])
+{
+    for (const Video::EmissiveSource& e : Video::EmissiveSources())
+    {
+        float c[4];
+        if (!e.pixel_constant)
+        {
+            if (e.vertex_register >= 256)
+                continue;
+            memcpy(c, &vs_constants[4 * e.vertex_register], 16);
+        }
+        else
+        {
+            const auto it = m_shaders.find(m_ps);
+            if (it == m_shaders.end())
+                continue;
+            const int32_t reg = PixelConstantRegister(it->second, e.name);
+            if (reg < 0 || reg >= 256)
+                continue;
+            memcpy(c, &ps_constants[4 * reg], 16);
+        }
+        if (!(c[0] >= 0.0f && c[1] >= 0.0f && c[2] >= 0.0f && c[0] <= 64.0f && c[1] <= 64.0f && c[2] <= 64.0f) ||
+            c[0] + c[1] + c[2] < 0.003f || std::max(c[0], std::max(c[1], c[2])) < e.min_level)
+            continue;
+        for (int i = 0; i < 3; i++)
+            out[i] = c[i] * e.scale;
+        return true;
+    }
+    return false;
+}
+
 void CommandProcessor::CaptureDraw(const Geometry& g, const CompiledShader& vs, uint32_t prim, const uint32_t* vs_constants,
-                                   const uint32_t* shared, bool alpha_test)
+                                   const uint32_t* ps_constants, const uint32_t* shared, bool alpha_test)
 {
     if (m_capture_failed)
         return;
@@ -2359,6 +2708,7 @@ void CommandProcessor::CaptureDraw(const Geometry& g, const CompiledShader& vs, 
         m_capture_started = true;
         m_captured.draws.clear();
         m_captured.vertex_count = 0;
+        m_emissive_draws = 0;
         m_capture_keys.clear();
         m_capture_skipped = 0;
         m_capture_camera = Video::GetSceneCamera(m_last_swap + 1, m_captured.camera) &&
@@ -2494,6 +2844,8 @@ void CommandProcessor::CaptureDraw(const Geometry& g, const CompiledShader& vs, 
         d.metallic = m->second.metallic;
         std::memcpy(d.emissive, m->second.emissive, sizeof(d.emissive));
     }
+    else if (!Video::EmissiveSources().empty() && DrawEmissive(vs_constants, ps_constants, d.emissive))
+        m_emissive_draws++;
     m_captured.draws.push_back(d);
     m_captured.vertex_count += vertices;
 }
@@ -2510,10 +2862,11 @@ void CommandProcessor::EndCaptureFrame(uint64_t swap_index)
     m_captured.width = RenderWidth();
     m_captured.height = RenderHeight();
     m_captured.frame_texture = m_front;
+    FlushRegisterLights(swap_index);
     Video::GetSceneLights(swap_index, m_captured.lights);
     if ((m_capture_frames++ % 600) == 0)
-        LOG_GPU(INFO, "Scene capture: frame %llu, %zu draws, %u triangles, %zu lights%s",
-                static_cast<unsigned long long>(swap_index), m_captured.draws.size(), m_captured.vertex_count / 3,
+        LOG_GPU(INFO, "Scene capture: frame %llu, %zu draws (%u emissive), %u triangles, %zu lights%s",
+                static_cast<unsigned long long>(swap_index), m_captured.draws.size(), m_emissive_draws, m_captured.vertex_count / 3,
                 m_captured.lights.size(),
                 m_capture_skipped != 0 ? (", " + std::to_string(m_capture_skipped) + " left out (buffer full)").c_str() : "");
     if (Rhi::Texture* view = m_observer->OnSceneCaptured(m_captured))

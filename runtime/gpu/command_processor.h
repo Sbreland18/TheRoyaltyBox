@@ -28,6 +28,7 @@
 #include <functional>
 #include <future>
 #include <unordered_map>
+#include <unordered_set>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -157,6 +158,8 @@ public:
         uint32_t dwords = 0;
         bool pixel = false;
         uint32_t container = 0;      // guest address of the matching xex container, 0 if none
+        uint32_t microcode_guest = 0; // where IM_LOAD read it (0: from the packet)
+        int32_t emissive_register = -2; // pixel: EmissiveSources' named constant (-2 not looked up, -1 none)
         bool no_exec = false;        // vertex program with no control-flow EXEC (see HasNoExec)
         std::vector<uint32_t> microcode;
     };
@@ -438,7 +441,16 @@ private:
     uint32_t m_scene_draws_in_tile = 0;  // scene-camera draws since the tile's depth was copied
     float m_scene_depth_scale = 1.0f, m_scene_depth_offset = 0.0f; // the scene draws' viewport z
     uint32_t m_scene_draws_frame = 0;   // depth-tested draws with the scene camera this frame
-    bool m_picture_drawn = false;        // a movie or menu backdrop picture was drawn this frame (Port::SetPillarboxedPicture)
+    bool m_picture_drawn = false;
+    // Lights read from draw constants this frame (CollectRegisterLights), by value.
+    void CollectRegisterLights(const uint32_t* vs_constants);
+    std::vector<Video::SceneLight> m_register_lights; // this frame's, merged (AddSceneLight at its end)
+    std::vector<uint32_t> m_register_light_draws;     // how many draws had each
+    std::vector<uint8_t> m_register_light_object;     // each came through an object's transform
+    uint64_t m_register_lights_frame = 0;
+    bool m_register_clip_ok = false;
+    double m_register_clip_to_world[16] = {}; // the frame's scene camera, inverted
+    void FlushRegisterLights(uint64_t frame);        // a movie or menu backdrop picture was drawn this frame (Port::SetPillarboxedPicture)
     bool m_tile_scene_drawn = false;     // the tile being drawn has drawn with the scene camera
     bool m_tile_overlay = false;         // the tile's scene is done; its 2D overlay is being drawn
     bool m_overlay_in_tiles = false;     // the title draws its HUD inside its tiles (30 frames running)
@@ -562,7 +574,16 @@ private:
     // vertex shaders by the original's compiled shader, their pipelines (by shader, layout and
     // topology), the draws captured this frame (keys), and the frame being collected.
     void CaptureDraw(const Geometry& g, const CompiledShader& vs, uint32_t prim, const uint32_t* vs_constants,
-                     const uint32_t* shared, bool alpha_test);
+                     const uint32_t* ps_constants, const uint32_t* shared, bool alpha_test);
+    // The emitted light of the draw being captured (Video::EmissiveSources), false if none.
+    bool DrawEmissive(const uint32_t* vs_constants, const uint32_t* ps_constants, float (&out)[3]);
+    int32_t PixelConstantRegister(Shader& s, const char* name);
+    // Pixel shader microcode hash -> the named constant's register, from the disc's packages
+    // (built once, in the background, when a title names one).
+    std::future<std::unordered_map<uint64_t, int32_t>> m_package_constants_future;
+    std::unordered_map<uint64_t, int32_t> m_package_constants;
+    int m_package_constants_state = 0; // 0 not started, 1 building, 2 ready
+    uint32_t m_emissive_draws = 0;
     void EndCaptureFrame(uint64_t swap_index);
     static constexpr uint32_t kCaptureBytes = 32u << 20; // each: 1M vertices (Rhi::kCapturedVertexBytes)
     SceneObserver* m_observer = nullptr;

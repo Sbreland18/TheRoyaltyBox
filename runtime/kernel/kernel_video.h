@@ -125,4 +125,54 @@ namespace Video
     void AddSceneLight(uint64_t frame, const SceneLight& light);
     // GPU thread, at the frame's swap: the frame's lights (empty if none or too old).
     void GetSceneLights(uint64_t frame, std::vector<SceneLight>& out);
+
+    // Titles that light their objects per draw from vertex shader constants (no light objects the
+    // port could read): where in the constants a draw's lights are (patches/<game>/
+    // scene_lights.cpp). With ray tracing on, the GPU thread reads them from each scene-camera
+    // draw and adds each light once per frame (AddSceneLight); the values are world space.
+    struct LightRegisterLayout
+    {
+        enum class Kind : uint8_t
+        {
+            // A count register (x directional, y point, z spot lights), then the slots of each.
+            Counted,
+            // Fixed slots (colour, position or direction, attenuation each), no count: a slot
+            // with a zero colour is unused; position w 0 = directional, 1 = point.
+            Slots
+        };
+        Kind kind = Kind::Counted;
+        uint32_t count_register = 0;   // Counted
+        uint32_t directional_base = 0; // Counted: direction, colour (2 registers each)
+        uint32_t directional_max = 0;
+        bool direction_to_light = true; // the direction points at the light (else it is the travel)
+        uint32_t point_base = 0;        // Counted: position (w 1), colour, attenuation (3 each)
+        uint32_t point_max = 0;
+        uint32_t slot_base = 0;         // Slots: colour, position, attenuation (3 each)
+        uint32_t slot_count = 0;
+        // Slots in the object's space: the registers of its object-to-clip transform (four
+        // rows, clip = M * object), 0 if the slots are world space. The renderer takes it back
+        // to world space with the frame's scene camera (SetSceneCamera).
+        uint32_t object_to_clip_base = 0;
+        float point_radius = 0.0f;      // the reach given to point lights (no radius in the constants);
+                                        // Slots: 0 takes no point lights
+    };
+    void SetLightRegisterLayouts(const std::vector<LightRegisterLayout>& layouts);
+
+    // Where a title's draws keep the light their surface gives off (patches/<game>/
+    // scene_lights.cpp): a vertex constant register, or a pixel shader constant named in the
+    // shader's own constant table (the renderer indexes the D3D shader containers in the
+    // disc's Packages folder by microcode). With ray tracing on, each captured draw takes it (a
+    // material override's Emissive wins).
+    struct EmissiveSource
+    {
+        bool pixel_constant = false; // false: vertex register `vertex_register`
+        uint32_t vertex_register = 0;
+        const char* name = nullptr;  // pixel_constant: the constant's name (a float4, colour in xyz)
+        float scale = 1.0f;
+        float min_level = 0.0f;      // taken only if its brightest channel is at least this
+    };
+    void SetEmissiveSources(const std::vector<EmissiveSource>& sources);
+    // GPU thread: the layouts (empty: none set).
+    const std::vector<LightRegisterLayout>& LightRegisterLayouts();
+    const std::vector<EmissiveSource>& EmissiveSources();
 }

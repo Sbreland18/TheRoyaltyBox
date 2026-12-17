@@ -196,6 +196,7 @@ void CommandProcessor::LoadShader(bool pixel, const uint32_t* microcode, uint32_
         s.dwords = dwords;
         s.pixel = pixel;
         s.microcode.assign(microcode, microcode + dwords);
+        s.microcode_guest = source;
         s.no_exec = !pixel && HasNoExec(microcode, dwords);
         if (auto c = m_containers_by_microcode.find(hash); c != m_containers_by_microcode.end())
             s.container = c->second;

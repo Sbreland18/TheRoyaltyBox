@@ -27,7 +27,8 @@ cbuffer ViewConstants : register(b0)
     uint g_DrawCount;        // draws (draws view) or lights (lights view)
     float g_Near;
     uint g_GeometryTable;    // byte offset in g_DrawStarts of the geometries' first triangles
-    float2 g_Pad;
+    float g_Far;             // the far plane (0: none)
+    float g_Pad;
 };
 RaytracingAccelerationStructure g_Scene : register(t0);
 ByteAddressBuffer g_Positions : register(t1);  // float4 per vertex, three per triangle
@@ -52,7 +53,7 @@ float3 HashColour(uint i)
 
 struct Light
 {
-    float3 position; // relative to the eye
+    float3 position; // relative to the eye (directional: the direction the light travels)
     float inv_radius;
     float3 colour;
     uint type;       // Video::SceneLight::Type
@@ -126,8 +127,21 @@ float3 Lights(float3 p, float3 n, float3 dir, float hit_t)
                 rgb += l.colour * ndotl * mask;
             continue;
         }
-        if (l.type == 4 || l.inv_radius <= 0.0)
-            continue; // directional: not yet
+        if (l.type == 4)
+        {
+            // Directional (PackLights: position holds the direction the light travels). Its
+            // shadow ray stops at a quarter of the far plane (sky domes around the eye are in
+            // the scene's structures); a shadowed surface keeps a quarter of the light, so the
+            // light shows where its shadow ray is blocked.
+            const float3 to_light = -normalize(l.position);
+            const float ndotl = dot(n, to_light);
+            const float reach = g_Far > 0.0 ? 0.25 * g_Far : 100000.0;
+            if (ndotl > 0.0)
+                rgb += l.colour * ndotl * (Visible(p + n * 0.05, p + to_light * reach) ? 1.0 : 0.25);
+            continue;
+        }
+        if (l.inv_radius <= 0.0)
+            continue;
         // A dot at the light, if it is in front of what the ray hit.
         const float t = dot(l.position, dir);
         if (t > 0.0 && t < hit_t && length(l.position - t * dir) < 0.004 * t)
@@ -1688,7 +1702,8 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             float words[20] = {};
             for (int i = 0; i < 3; i++)
-                words[i] = float(double(l.position[i]) - double(scene.camera.eye[i]));
+                words[i] = l.type == Video::SceneLight::Type::Directional ? l.direction[i]
+                                                                           : float(double(l.position[i]) - double(scene.camera.eye[i]));
             words[3] = l.inv_radius;
             for (int i = 0; i < 3; i++)
                 words[4 + i] = l.colour[i];
@@ -1719,7 +1734,8 @@ void main(uint3 id : SV_DispatchThreadID)
         uint32_t draw_count;
         float near_plane;
         uint32_t geometry_table;
-        float pad[2];
+        float far_plane;
+        float pad;
     };
 }
 
@@ -2021,9 +2037,14 @@ Rhi::Texture* RtScene::OnSceneCaptured(const CapturedScene& scene)
     BuildHitTable(scene);
     if ((m_frames++ % 600) == 0)
     {
-        LOG_RT(INFO, "Ray tracing: frame %llu, BLAS of %u triangles from %zu draws, TLAS of 1 instance, %zu lights",
-               static_cast<unsigned long long>(scene.frame), scene.vertex_count / 3, scene.draws.size(),
-               scene.lights.size());
+        uint32_t masks[3] = {};
+        for (const Rhi::RayInstance& i : instances)
+            masks[i.mask == 1 ? 0 : i.mask == 2 ? 1 : 2]++;
+        LOG_RT(INFO,
+               "Ray tracing: frame %llu, BLAS of %u triangles from %zu draws, TLAS of %zu instances (%u opaque, %u alpha-tested, "
+               "%u cached), %zu lights",
+               static_cast<unsigned long long>(scene.frame), scene.vertex_count / 3, scene.draws.size(), instances.size(), masks[0],
+               masks[1], masks[2], scene.lights.size());
         static const char* const kTypes[] = {"point", "spot projector", "cube projector", "spot projector 2", "directional",
                                              "directional projector"};
         for (const Video::SceneLight& l : scene.lights)
@@ -2286,6 +2307,12 @@ void RtScene::UpdateStaticCache(const CapturedScene& scene, std::vector<Rhi::Ray
     }
     if ((now % 600) == 1)
     {
+        size_t stable = 0, tracked = 0;
+        for (const CapturedDraw* d : own)
+            if (const auto t = m_tracks.find(d->identity); t != m_tracks.end())
+                tracked++, stable += t->second.stable >= kStaticFrames ? 1 : 0;
+        LOG_RT(INFO, "Static cache: this frame %zu draws, %zu their mesh's only one, %zu with bounds back, %zu still for %u frames",
+               scene.draws.size(), own.size(), tracked, stable, kStaticFrames);
         size_t chunks = 0;
         for (const std::unique_ptr<Chunk>& c : m_chunks)
             chunks += c != nullptr ? 1 : 0;
@@ -2530,6 +2557,9 @@ Rhi::Texture* RtScene::DrawDebugView(const CapturedScene& scene)
     // view_to_clip row 2 is (0, 0, a, b): depth = a + b / z, 0 at the near plane z = -b / a.
     const float a = scene.camera.view_to_clip[10], b = scene.camera.view_to_clip[11];
     c.near_plane = a != 0.0f ? -b / a : 1.0f;
+    // depth 1 at the far plane: z = b / (1 - a).
+    c.far_plane = a < 1.0f && b != 0.0f ? b / (1.0f - a) : 0.0f;
+    c.pad = 0.0f;
     Rhi::ComputeBindings bind;
     bind.constants = &c;
     bind.constants_size = sizeof(c);
