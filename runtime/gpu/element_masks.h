@@ -17,6 +17,10 @@
 // first draw into a tile's rectangle that reads no resolved texture starts that tile's HUD:
 // the rectangle is copied then (the HUD-less colour). With predicated tiling each tile does
 // this in turn. A tile without HUD draws keeps the final picture as its HUD-less colour.
+// A draw that samples no texture is neither: Big Bumpin' clears each tile of its composite with
+// a rectangle (VS 760AACF6.., no fetches) before the composite pass that reads the scene; taken
+// for its HUD, the copy came before the composite and the whole top band (the arena's mural)
+// read as HUD.
 //
 // The arms: the scene draws made with another camera than the scene's (patches/
 // scene_camera.cpp: near plane 0.01 against 4.3) are flagged in the per-object motion
@@ -38,7 +42,15 @@ public:
 
     // A draw after the scene colour was resolved, into the logical target `target` within
     // `scissor`. reads_resolved: it samples a texture the title resolved (post-processing).
-    void NoteDraw(Rhi::Texture& target, const Rhi::Rect& scissor, bool reads_resolved);
+    // samples: it samples any texture; one that samples none (a clear rectangle) starts no HUD.
+    void NoteDraw(Rhi::Texture& target, const Rhi::Rect& scissor, bool reads_resolved, bool samples);
+
+    // The first HUD draw of a tile drawn before the scene is complete (Sneak King's bands: the
+    // HUD drawn into each band before its resolve): copies the tile as it is. Used only if the
+    // frame has no post-processing after its scene (a NoteDraw that reads a resolved texture):
+    // Pocketbike Racer's bloom and composite come after its bands' HUD, so the copy is not the
+    // final picture without the HUD there.
+    void NoteTileHud(Rhi::Texture& target, const Rhi::Rect& scissor);
 
     // At the swap: builds the masks from `front` (the frame as presented, the logical size)
     // and the arms flags (`object_motion`: the scene buffers' copy, render size, or nullptr).
@@ -61,6 +73,9 @@ private:
     std::unique_ptr<Rhi::Texture> m_snapshot; // the tiles' rectangles copied before their HUD
     std::unique_ptr<Rhi::Texture> m_hudless, m_masks, m_ui, m_view;
     std::vector<Rhi::Rect> m_rects; // this frame's copied rectangles (at most kMaxRects)
+    size_t m_tile_rects = 0;        // of them, the first ones copied by NoteTileHud
+    bool m_post_seen = false;       // a post-processing draw this frame (drops the tile rectangles)
+    bool m_tile_dropped_logged = false;
     static constexpr size_t kMaxRects = 8;
     uint32_t m_late_post = 0;       // post-processing draws after a tile's HUD began (logged)
     uint64_t m_frames = 0;

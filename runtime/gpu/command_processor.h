@@ -437,6 +437,8 @@ private:
     bool m_title_depth_resolved = false; // the title resolved its scene depth this frame
     uint32_t m_scene_draws_in_tile = 0;  // scene-camera draws since the tile's depth was copied
     float m_scene_depth_scale = 1.0f, m_scene_depth_offset = 0.0f; // the scene draws' viewport z
+    uint32_t m_scene_draws_frame = 0;   // depth-tested draws with the scene camera this frame
+    bool m_picture_drawn = false;        // a movie or menu backdrop picture was drawn this frame (Port::SetPillarboxedPicture)
     bool m_tile_scene_drawn = false;     // the tile being drawn has drawn with the scene camera
     bool m_tile_overlay = false;         // the tile's scene is done; its 2D overlay is being drawn
     bool m_overlay_in_tiles = false;     // the title draws its HUD inside its tiles (30 frames running)

@@ -89,11 +89,13 @@ namespace
         bool Fitted() const { return x < 1.0f || y < 1.0f; }
     };
 
-    PictureFit PillarboxedDraw(float width, float height, const float scale[2], const float offset[2])
+    // is_picture: set when the draw is the picture, whatever the target's aspect (a movie or a menu
+    // backdrop: frame generation pauses on such a frame, SetFrameGenerationInputs).
+    PictureFit PillarboxedDraw(float width, float height, const float scale[2], const float offset[2], bool& is_picture)
     {
         unsigned w = 0, h = 0;
         Port::PillarboxedPicture(w, h);
-        if (w == 0 || h == 0 || std::fabs(width * float(h) - height * float(w)) <= float(w))
+        if (w == 0 || h == 0)
             return {};
         if (std::fabs(2.0f * scale[0] - width) >= 1.0f || std::fabs(2.0f * offset[0] - width) >= 1.0f ||
             std::fabs(-2.0f * scale[1] - height) >= 1.0f || std::fabs(2.0f * offset[1] - height) >= 1.0f)
@@ -104,6 +106,9 @@ namespace
         const uint32_t size = R(texture + 2);
         if ((size & 0x1FFF) + 1 != w || ((size >> 13) & 0x1FFF) + 1 != h)
             return {};
+        is_picture = true;
+        if (std::fabs(width * float(h) - height * float(w)) <= float(w))
+            return {}; // the target has the picture's aspect
         const float target = width / height, picture = float(w) / float(h);
         return target > picture ? PictureFit{picture / target, 1.0f} : PictureFit{1.0f, target / picture};
     }
@@ -1202,7 +1207,7 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     // target, 16:10). The bars stay as the title cleared them (its first band's clear, then the
     // bands' clears, CarryBandClear). Draws into a smaller surface (the movie's own 1280x720
     // one) keep their viewport.
-    const PictureFit fit = PillarboxedDraw(W, H, scale, offset);
+    const PictureFit fit = PillarboxedDraw(W, H, scale, offset, m_picture_drawn);
     ndc_scale[0] *= fit.x;
     ndc_offset[0] *= fit.x;
     ndc_scale[1] *= fit.y;
@@ -1279,7 +1284,7 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     // Element masks: after the scene's resolve, a draw that reads no resolved texture is the
     // HUD's; the first in a tile copies the picture before it (element_masks.h).
     if (m_scene_resolved && desc.write_mask != 0 && Port::Config::Get().MasksWanted())
-        m_masks.NoteDraw(*m_rt, scissor, reads_resolved);
+        m_masks.NoteDraw(*m_rt, scissor, reads_resolved, !vs.translation.texture_fetches.empty() || !ps.translation.texture_fetches.empty());
     // Photo Mode with the HUD hidden: the HUD's draws (as the element masks find them) are left out.
     if (m_scene_resolved && desc.write_mask != 0 && !reads_resolved && Port::Photo::HideHud())
         return; // VERIFIED_NOOP: Photo Mode hides the HUD; these draws are only the HUD.
@@ -1290,12 +1295,41 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
     // resolve, depth-tested and written too). So the band's depth is copied there, before the
     // clear, once the band has drawn with the scene camera; what follows in the band is the
     // overlay (m_tile_overlay: no scene draws, not jittered) until the band's resolve.
+    // Sneak King draws its HUD into each band after the band's scene, before the band's resolve,
+    // with no depth clear between (Pocketbike Racer's, below): screen-space draws (c3, the
+    // transform's w row, is (0, 0, 0, 1): VS 53924E9F.. with c0 (2 / 1696 or 3 / 1696, 0, 0, x),
+    // depth tested, not written, zctl 1C700542) after the band's scene. The first one starts the
+    // band's overlay as the depth clear does there: the depth is copied, nothing after is
+    // jittered or counted for the scene, and the element masks copy the band before its HUD
+    // (ElementMasks::NoteTileHud). Big Bumpin' draws the same vertex shader inside its scene
+    // tiles with the scene's perspective (c3 (0.58, -0.19, 0.79, 1946)): not that.
+    // The band's shadow volumes end with a screen-space quad too, stencil-tested (zctl 1C700573),
+    // before the King and the other objects are drawn: not the HUD.
+    if (!m_scene_resolved && !m_tile_overlay && m_tile_scene_drawn && m_scene_draws_in_tile >= 16 && prim != 0x08 && !reads_resolved &&
+        (depth_control & 1) == 0 &&
+        (!vs.translation.texture_fetches.empty() || !ps.translation.texture_fetches.empty()))
+    {
+        float c0[4], c3[4];
+        memcpy(c0, &vs_constants[0], sizeof(c0));
+        memcpy(c3, &vs_constants[12], sizeof(c3));
+        if (c3[0] == 0.0f && c3[1] == 0.0f && c3[2] == 0.0f && c3[3] == 1.0f && c0[0] > 0.0f && c0[1] == 0.0f && c0[2] == 0.0f)
+        {
+            if (m_depth != nullptr && !m_title_depth_resolved)
+                m_scene.CaptureDepth(*m_depth, scissor, scaled ? m_render_size[0] : RenderWidth(), scaled ? m_render_size[1] : RenderHeight(),
+                                     m_object_motion ? m_object_motion_rt.get() : nullptr, m_scene_depth_scale, m_scene_depth_offset);
+            m_tile_overlay = true;
+            m_overlay_this_frame = true; // EndFrame: m_overlay_in_tiles once seen 30 frames running
+            if (desc.write_mask != 0 && Port::Config::Get().MasksWanted())
+                m_masks.NoteTileHud(*m_rt, scissor);
+        }
+    }
     // A tile counts towards the scene (NoteSceneColourResolve) and its depth is the scene's only
     // once it has drawn with the scene camera: Big Bumpin' clears its full-size colour and depth
     // copies first, tile by tile (a clear rectangle and a colour and a depth resolve per tile).
     if (!m_scene_resolved && !m_tile_overlay && prim != 0x08 && desc.depth_test && SceneCameraDraw())
     {
         m_tile_scene_drawn = true;
+        ++m_scene_draws_frame;
         // Its viewport z, for the scene depth copies (SceneBuffers::CaptureDepth).
         const uint32_t vte = R(PA_CL_VTE_CNTL);
         m_scene_depth_scale = (vte & (1u << 4)) != 0 ? RegFloat(PA_CL_VPORT_XSCALE + 4) : 1.0f;
@@ -1326,8 +1360,11 @@ void CommandProcessor::RenderDraw(uint32_t opcode, const uint32_t* data, uint32_
         uint32_t previous[ObjectMotionShader::kPreviousBlockFloat4s * 4];
         memcpy(previous, previous_constants != nullptr ? previous_constants : vs_constants, sizeof(vs_constants));
         // w: the scene camera's near plane, for the arms flag (element_masks.h), with the masks on.
+        // Not under a viewport that maps depth otherwise (Big Bumpin' and Sneak King: z scale -1,
+        // offset 1): clip w - z is then not the near plane, and every scene pixel read as arms.
+        const bool plain_depth = m_scene_depth_scale == 1.0f && m_scene_depth_offset == 0.0f;
         const float params[4] = {previous_constants != nullptr ? 1.0f : 0.0f, RW, RH,
-                                 Port::Config::Get().MasksWanted() ? m_scene_near : 0.0f};
+                                 Port::Config::Get().MasksWanted() && plain_depth ? m_scene_near : 0.0f};
         memcpy(&previous[1024], params, sizeof(params));
         m_device->SetConstants(Rhi::ConstantBlock::Previous, previous, sizeof(previous));
     }
@@ -1992,14 +2029,19 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
     char name[96];
     snprintf(name, sizeof(name), "Resolve (%d,%d)-(%d,%d) to 0x%08X", lx0, ly0, lx1, ly1, base);
     Rhi::ScopedMarker marker(*m_device, name);
-    // A title that resolves no depth still gives the scene buffers its scene depth: the depth
-    // target is copied for the tile at the resolve of its scene colour, before the resolve's
-    // clear, unless the tile's depth was already taken at a depth clear (RenderDraw).
+    // The tile's scene depth is copied at the resolve of its scene colour, before the resolve's
+    // clear, unless it was already taken at a depth clear (RenderDraw): for a title that resolves
+    // no depth, and for one that resolves it after the colour (Big Bumpin'), whose last tile's
+    // colour completes the scene and starts the upscaler before that tile's depth resolve.
+    bool tile_depth_taken = false;
     if (!depth && pitch == RenderWidth() && height == RenderHeight() && (m_scene_colour_base == 0 || base == m_scene_colour_base))
     {
-        if (!m_title_depth_resolved && !m_scene_resolved && !m_tile_overlay && m_scene_draws_in_tile > 0 && m_depth != nullptr)
+        if (!m_scene_resolved && !m_tile_overlay && m_tile_scene_drawn && m_depth != nullptr)
+        {
             m_scene.CaptureDepth(*m_depth, read_rect, scaled ? m_render_size[0] : RenderWidth(), scaled ? m_render_size[1] : RenderHeight(),
                                  m_object_motion ? m_object_motion_rt.get() : nullptr, m_scene_depth_scale, m_scene_depth_offset);
+            tile_depth_taken = true;
+        }
         m_scene_draws_in_tile = 0;
         m_tile_overlay = false;
     }
@@ -2084,6 +2126,8 @@ void CommandProcessor::Resolve(const CompiledShader& vs)
                 PhotoDepthOfField(*rt.texture);
         }
     }
+    if (tile_depth_taken)
+        m_tile_scene_drawn = false; // the tile's depth resolve that follows copies nothing more
     if (!depth && !scaled && dest_log2_bpp == 2 && pitch <= kWritebackMaxSize && height <= kWritebackMaxSize)
         RequestResolveWriteback(rt, base, pitch, height, dest_info & 7, rt.last_frame == ~0ull || m_frames > rt.last_frame + 2);
     rt.last_frame = m_frames;
@@ -2195,19 +2239,24 @@ void CommandProcessor::NoteSceneSurface(uint32_t prim, const Rhi::PipelineDesc& 
 // whole width (bands one above the other: Pocketbike Racer at 21:9, (0,0)-(1696,256),
 // (0,256)-(1696,512), (0,512)-(1696,720)); or the tiles form a grid (Big Bumpin' at 21:9:
 // (0,0)-(640,480), (640,0)-(1280,480), (1280,0)-(1696,480) over the same at 480-720), and the
-// draw's viewport is the whole screen (PA_CL_VPORT_XSCALE / YSCALE, 848 and -360 there). The
-// shadow map, the reflections and the other small targets are none of these.
+// draw's viewport is the whole screen (PA_CL_VPORT_XSCALE / YSCALE, 848 and -360 there). In
+// every case the viewport is the whole screen: Pocketbike Racer's water reflection is drawn
+// into a 1024x768 surface (10000410) with a window scissor of the whole height and viewport
+// 512 / -384, and was taken for the scene (jittered, counted). The shadow map, the reflections
+// and the other small targets are none of these.
 bool CommandProcessor::SceneTileScissor() const
 {
+    const uint32_t vte = R(Reg::PA_CL_VTE_CNTL);
+    if ((vte & 5u) != 5u)
+        return false;
+    const float half_width = std::fabs(RegFloat(Reg::PA_CL_VPORT_XSCALE)), half_height = std::fabs(RegFloat(Reg::PA_CL_VPORT_XSCALE + 2));
+    if (2.0f * half_width < float(RenderWidth()) - 1.0f || 2.0f * half_height < float(RenderHeight()) - 1.0f)
+        return false;
     const uint32_t tl = R(Reg::PA_SC_WINDOW_SCISSOR_TL), br = R(Reg::PA_SC_WINDOW_SCISSOR_BR);
     const uint32_t left = tl & 0x3FFF, top = (tl >> 16) & 0x3FFF, right = br & 0x3FFF, bottom = (br >> 16) & 0x3FFF;
     if ((top == 0 && bottom >= RenderHeight()) || (left == 0 && right >= RenderWidth()))
         return true;
-    const uint32_t vte = R(Reg::PA_CL_VTE_CNTL);
-    if ((vte & 5u) != 5u || right > RenderWidth() || bottom > RenderHeight())
-        return false;
-    const float half_width = std::fabs(RegFloat(Reg::PA_CL_VPORT_XSCALE)), half_height = std::fabs(RegFloat(Reg::PA_CL_VPORT_XSCALE + 2));
-    return 2.0f * half_width >= float(RenderWidth()) - 1.0f && 2.0f * half_height >= float(RenderHeight()) - 1.0f;
+    return right <= RenderWidth() && bottom <= RenderHeight();
 }
 
 bool CommandProcessor::SceneCameraDraw() const
