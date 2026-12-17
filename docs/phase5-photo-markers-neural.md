@@ -30,7 +30,58 @@ Racer race. The sun's soft shadows are in [phase5-lights.md](phase5-lights.md), 
   Some animation runs on a clock that the stopped clocks do not cover.
 * **Scripted runs:** the free camera's keys now also take `--host-key Hold:` keys, as the
   bindings do.
-* **To do:** a free-camera hook per game, in each title's camera setup.
+* **To do (round 60 below):** a free-camera hook per game, in each title's camera setup.
+
+### Round 60: the free camera, and the frozen world
+
+* **Big Bumpin' and Sneak King: free camera.** The engine's view setter hook (the scene
+  camera's, `patches/blitzware_common/engine_scene_camera.cpp`) now hands each unmirrored
+  perspective view to `Port::Photo::ResolveRowView`. That is `ResolveCamera` for a D3D-style
+  view matrix.
+  * The scene's view (the full-screen viewport) is the main one. The passes that share its
+    eye follow it.
+  * The field of view scales `_11` and `_22` of the scene's projection. They go back at the
+    next scene view if the title has not rewritten them.
+  * The title's camera update reads the view back. So the view the title set is put back at
+    the start of each frame, in the frame clock hook (`RestoreView`), before that update runs.
+  * The frame's main view is now always the free camera's. The title's own camera may move a
+    little while frozen; before, a drift past 0.5 units let the player's view through.
+  * Checked with F9, W held 1.5 s, the mouse moved 400 px, = four times, Y (HUD), B (leave).
+    The view moves, turns and zooms. The HUD hides and comes back. On leaving, the view is
+    the player's again.
+* **Big Bumpin' and Sneak King: a frozen world.** The engine's frame clock (BB `sub_82451408`,
+  SK `sub_82421CA0`) times each frame with mftb through its own path, so the stopped game
+  clocks did not stop it. That is why the King kept changing pose.
+  * While Photo Mode is on, the clock's frame steps are zeroed after it runs, and its running
+    totals are put back (`FramePacing::FreezeSteps`).
+  * The six stores are named per title and checked in the clock's code once, as a gate.
+  * The King and the cars now hold still across shots 3 s apart.
+* **Sneak King: the "Missions" text** now hides with the HUD. It is each band's first HUD
+  draw. The HUD check ran before that draw started the band's overlay, so it was always
+  drawn.
+* **Pocketbike Racer draws while frozen.** Its frame timer `sub_82143998` waits for the game
+  time to move. That time is the kernel millisecond tick less a start, and it stops with the
+  game clocks. So the timer spun, no frame was drawn, and the port re-presented the last one.
+  * The timer has a held state of its own: with +56 of its block 0x825C7A00 set, it stores a
+    zero step and does not wait. Photo Mode sets that word for the call (hash-gated).
+  * Frames now go on at about 120 fps while frozen, and the HUD and depth of field toggles
+    show at once.
+* **Pocketbike Racer: no free camera yet.** I tried replacing the view between `SetView` and
+  `SetProjection` in `sub_821D00E0`, with the water reflection mirrored to match. The log
+  showed the free camera moving, turning and zooming. On screen only the objects followed (the
+  tyre stacks). The track and the buildings kept the player's view.
+  * Nothing else calls SetView or SetProjection. So the level renderer takes its matrices
+    from the camera object, or from a copy of its own.
+  * Next step: map that camera object (view at +8, projection at +284 of `sub_821D00E0`'s r4)
+    and where the level renderer reads it.
+  * Notes for that work:
+    * This world is in metres, and its y points down: the race camera's up axis is
+      (0, -1, 0).
+    * The water reflection's camera is the race camera mirrored in the water's plane with its
+      right axis negated, so its determinant is +1.
+    * `sub_821D00E0` uses view and projection before it returns.
+  * Pocketbike Racer keeps the player's view in Photo Mode, as before. It logs that its
+    camera is not hooked.
 
 ## GPU debug markers (62ab7b4)
 

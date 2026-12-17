@@ -348,7 +348,24 @@ Shadows on, sun strength automatic, GPU ms a frame over each run:
 | Sneak King | 1.60 | 1.82 |
 | Pocketbike Racer | 1.37 | 1.47 |
 
+## Round 60: the canopy at the forest gate
+
+* **Soft, hard and raster are the same there.** One scripted route, Sneak King's first level,
+  ending at the gate, shot at 64 s, 21:9, sun strength 100%. The ground, wall and treetops
+  have the same mean brightness to 0.1 of 255 with soft shadows, hard shadows and no
+  ray-traced shadows. The difference image shows only the King's pose and a plant.
+* **The ray-traced scene has nothing between the gate and the sun.** `--rt-view sun` shows
+  the ground lit everywhere, though it treats alpha-tested geometry as solid there.
+  `--rt-view draws` shows the trunks and the gate, but no canopy over the ground.
+  * The canopy above the gate is off-screen from this camera. The frame never draws it, so
+    the scene capture does not have it.
+  * The static cache did not keep it either.
+* **So it is not the soft trace.** Round 59's comparison put this soft run against round 58's
+  hard run, which was a different run with a different view.
+* **What would fix it:** keep shadow casters that are off-screen, for example the static cache
+  keeping alpha-tested foliage (it keeps opaque draws only), or a capture wider than the view.
+
 ## Next
 
-* **Soft sun shadows:** the canopy shadows at Sneak King's forest gate (above).
+* **Off-screen shadow casters:** the canopy at Sneak King's forest gate (round 60).
 * **Spot lights** in Big Bumpin' and Sneak King: find a scene that has one.
