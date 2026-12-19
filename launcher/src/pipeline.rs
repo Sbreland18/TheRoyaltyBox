@@ -79,6 +79,10 @@ pub struct Paths {
     /// The profile whose folders the games use: `<profile>\<title>\config`, `...\saves`.
     pub profile: PathBuf,
     pub logs: PathBuf,
+    /// When `source` is the launcher's own clone: its data root and remote, so a build that
+    /// finds no source there clones it first (at this launcher's release tag) and fetches the
+    /// pinned SDKs. None for a source tree the player chose.
+    pub get_source: Option<(PathBuf, String)>,
 }
 
 impl Paths {
@@ -183,22 +187,41 @@ pub fn find_tools(source: &Path) -> Tools {
         Some(v) => {
             // `set` after vcvars64: the environment MSVC's tools need (cl, link, the Windows SDK).
             // raw_arg: cmd.exe needs the quotes as written, not escaped the C runtime's way.
-            let mut c = Command::new("cmd");
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                c.raw_arg(format!("/d /c \"call \"{}\" >nul && set\"", v.display()));
-            }
-            let out = c.output();
-            if let Ok(out) = out {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    if let Some((k, v)) = line.split_once('=') {
-                        tools.env.insert(k.to_string(), v.to_string());
+            // It now and then gives nothing when started from the launcher (about 1 run in 5,
+            // never by hand): tried up to 3 times, and the last exit code and stderr reported.
+            let mut why = String::new();
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                let mut c = Command::new("cmd");
+                c.stdin(Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                    c.raw_arg(format!("/d /c \"call \"{}\" >nul && set\"", v.display()));
+                }
+                match c.output() {
+                    Ok(out) => {
+                        for line in String::from_utf8_lossy(&out.stdout).lines() {
+                            if let Some((k, v)) = line.split_once('=') {
+                                tools.env.insert(k.to_string(), v.to_string());
+                            }
+                        }
+                        why = format!("exit {:?}, stderr: {}", out.status.code(), String::from_utf8_lossy(&out.stderr).trim());
                     }
+                    Err(e) => why = e.to_string(),
+                }
+                if !tools.env.is_empty() {
+                    if attempt > 0 {
+                        tools.warnings.push(format!("{} gave no environment {attempt} time(s) before it worked ({why})", v.display()));
+                    }
+                    break;
                 }
             }
             if tools.env.is_empty() {
-                tools.problems.push(format!("{} did not run", v.display()));
+                tools.problems.push(format!("{} did not run, 3 tries ({why})", v.display()));
             }
         }
         None => tools.problems.push(
@@ -233,6 +256,19 @@ fn compilers() -> [&'static str; 2] {
     if cfg!(windows) { ["-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl"] } else { ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"] }
 }
 
+/// One file of each submodule the build needs: their absence means the submodules are not
+/// checked out.
+const SUBMODULE_FILES: [&str; 5] =
+    ["tools/XenonRecomp/CMakeLists.txt", "tools/XenosRecomp/CMakeLists.txt", "runtime/thirdparty/SDL/CMakeLists.txt", "runtime/thirdparty/zlib/CMakeLists.txt", "runtime/thirdparty/imgui/imgui.h"];
+
+/// Whether every submodule of the launcher's own clone, nested ones too, is checked out at
+/// the commit the source pins (git marks the others `-` not checked out, `+` another commit).
+fn submodules_ready(source: &Path) -> bool {
+    SUBMODULE_FILES.iter().all(|f| source.join(f).is_file())
+        && crate::updates::git(source, &["submodule", "status", "--recursive"])
+            .is_ok_and(|status| !status.lines().any(|l| l.starts_with('-') || l.starts_with('+')))
+}
+
 /// The checks every OS shares: CMake, Ninja, Python 3 and the source tree's submodules.
 fn check_common(source: &Path, tools: &mut Tools) {
     if tools.cmake.is_none() {
@@ -244,7 +280,7 @@ fn check_common(source: &Path, tools: &mut Tools) {
     if tools.python.is_none() {
         tools.problems.push("Python 3 was not found: it unpacks default.xex (tools/xex_unpack.py)".into());
     }
-    for sub in ["tools/XenonRecomp/CMakeLists.txt", "tools/XenosRecomp/CMakeLists.txt", "runtime/thirdparty/SDL/CMakeLists.txt", "runtime/thirdparty/zlib/CMakeLists.txt", "runtime/thirdparty/imgui/imgui.h"] {
+    for sub in SUBMODULE_FILES {
         if !source.join(sub).is_file() {
             tools.problems.push(format!("the source tree has no {sub}: its submodules are missing (git submodule update --init --recursive)"));
         }
@@ -495,8 +531,73 @@ pub fn build(paths: &Paths, copies: &[(&'static Title, Candidate)], report: &mut
         }};
     }
 
-    let mut tools = find_tools(&paths.source);
-    step!(0, {
+    let mut tools = Tools::default();
+    step!(0, 'preflight: {
+        if let Some((root, remote)) = &paths.get_source {
+            // The launcher's own clone: made on the first build, repaired when a clone stopped
+            // before its submodules, and its pinned SDKs topped up (only missing files download).
+            let unreachable = |e: &str| {
+                if e.contains("could not read Username") || e.contains("Repository not found") {
+                    " (GitHub refused a repository the source needs: it is private or gone)"
+                } else {
+                    " (the first build needs Git and an internet connection)"
+                }
+            };
+            if !crate::updates::is_port_tree(&paths.source) {
+                let tag = crate::updates::own_tag();
+                r.line(&format!("no source yet: cloning {remote} ({tag}) with its submodules into {}", paths.source.display()));
+                r.report.step(0, StepState::Running, "getting the source (first build only)");
+                match crate::updates::get_source_at(root, remote, Some(&tag)) {
+                    Ok(out) => r.line(&out),
+                    Err(e) => {
+                        r.line(&format!("the source could not be cloned: {e}"));
+                        break 'preflight Err(io::Error::other(format!("the source could not be cloned{}: {e}", unreachable(&e))));
+                    }
+                }
+            }
+            if crate::updates::is_port_tree(&paths.source) && !submodules_ready(&paths.source) {
+                r.line("the source's submodules are not all there: fetching them");
+                r.report.step(0, StepState::Running, "getting the source's submodules");
+                // GitHub now and then times a fetch out (seen: 300 s, then 1 s on the next try).
+                let mut result = Ok(String::new());
+                for attempt in 0..3 {
+                    if attempt > 0 {
+                        r.line(&format!("retrying the submodules ({})", attempt + 1));
+                    }
+                    result = crate::updates::git(&paths.source, &["submodule", "update", "--init", "--recursive", "--depth", "1"]);
+                    if submodules_ready(&paths.source) || result.as_ref().is_err_and(|e| !unreachable(e).contains("internet")) {
+                        break;
+                    }
+                }
+                if let Err(e) = result {
+                    r.line(&format!("the submodules could not be fetched: {e}"));
+                    break 'preflight Err(io::Error::other(format!("the source's submodules could not be fetched{}: {e}", unreachable(&e))));
+                }
+                if !submodules_ready(&paths.source) {
+                    break 'preflight Err(io::Error::other(format!(
+                        "{}: some of its submodules are missing after 3 tries (git submodule status --recursive shows them); press Build again",
+                        paths.source.display()
+                    )));
+                }
+            }
+            if crate::updates::is_port_tree(&paths.source) {
+                r.report.step(0, StepState::Running, "checking the pinned SDKs");
+                match crate::updates::fetch_sdks(&paths.source) {
+                    Ok(out) => r.line(&out),
+                    // The build reports each missing optional SDK itself (its STATUS lines).
+                    Err(e) => r.line(&format!("warning: {e}")),
+                }
+            }
+        }
+        if !crate::updates::is_port_tree(&paths.source) {
+            // One clear reason, not a list of every file a missing tree lacks.
+            break 'preflight Err(io::Error::other(format!(
+                "{} is not the port's source tree: set launcher.ini Source to a checkout of {} (with its submodules), or remove that line so the build clones one",
+                paths.source.display(),
+                crate::updates::DEFAULT_REMOTE
+            )));
+        }
+        tools = find_tools(&paths.source);
         for w in &tools.warnings {
             r.line(&format!("warning: {w}"));
         }
@@ -738,12 +839,61 @@ mod tests {
     }
 
     #[test]
+    fn first_build_without_a_source_tree_clones_it() {
+        // A released launcher (no source tree where it was compiled): step 1 clones the
+        // launcher's own source first, so pre-flight checks a real tree, not an empty path.
+        use crate::updates::git;
+        let t = std::env::temp_dir().join("bk_launcher_first_build");
+        let _ = fs::remove_dir_all(&t);
+        let upstream = t.join("upstream");
+        fs::create_dir_all(upstream.join("tools")).unwrap();
+        git(&upstream, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        fs::write(upstream.join("tools").join("xex_unpack.py"), "").unwrap();
+        fs::create_dir_all(upstream.join("launcher")).unwrap();
+        fs::write(upstream.join("launcher").join("Cargo.toml"), "").unwrap();
+        git(&upstream, &["add", "."]).unwrap();
+        git(&upstream, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "tree"]).unwrap();
+        let path = upstream.to_string_lossy().replace('\\', "/");
+        let remote = if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") };
+
+        let root = t.join("data");
+        let source = crate::updates::managed_source(&root);
+        let paths = Paths { source: source.clone(), work: root.join("builds").join("current"), profile: root.join("p"), logs: root.join("logs"), get_source: Some((root.clone(), remote)) };
+        let copy = Candidate { kind: crate::evidence::Kind::Folder, path: t.join("copy"), size: 0, title: Some(&TITLES[2]) };
+        struct Lines(Vec<String>);
+        impl Report for Lines {
+            fn step(&mut self, _: usize, _: StepState, _: &str) {}
+            fn progress(&mut self, _: usize, _: f32) {}
+            fn line(&mut self, text: &str) {
+                self.0.push(text.to_string());
+            }
+        }
+        let mut lines = Lines(Vec::new());
+        let (step, why) = build(&paths, &[(&TITLES[2], copy)], &mut lines, Arc::default(), Arc::default()).unwrap_err();
+        assert_eq!(step, 0);
+        assert!(source.join("tools").join("xex_unpack.py").is_file(), "cloned");
+        assert!(lines.0.iter().any(|l| l.starts_with("no source yet: cloning")), "{:?}", lines.0);
+        // The test tree has no submodules or game configs: pre-flight now names those, in the clone.
+        assert!(why.contains("submodules are missing") && why.contains(&source.display().to_string()), "{why}");
+        assert!(!why.contains("xex_unpack.py"), "{why}");
+        assert_eq!(crate::setup::read_setting(&root, "Source").as_deref(), Some(source.to_string_lossy().as_ref()));
+
+        // A Source the player set that is not the port's tree: one reason, nothing cloned.
+        let elsewhere = t.join("not-a-tree");
+        let paths = Paths { source: elsewhere.clone(), get_source: None, ..paths };
+        let copy = Candidate { kind: crate::evidence::Kind::Folder, path: t.join("copy"), size: 0, title: Some(&TITLES[2]) };
+        let (_, why) = build(&paths, &[(&TITLES[2], copy)], &mut lines, Arc::default(), Arc::default()).unwrap_err();
+        assert!(why.contains("is not the port's source tree") && !why.contains("submodules are missing"), "{why}");
+        assert!(!elsewhere.exists());
+    }
+
+    #[test]
     fn recomp_configs_point_inside_the_build_folder() {
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         let work = std::env::temp_dir().join("bk_launcher_pipeline_config");
         let _ = fs::remove_dir_all(&work);
         fs::create_dir_all(&work).unwrap();
-        let paths = Paths { source: source.clone(), work: work.clone(), profile: work.join("p"), logs: work.join("logs") };
+        let paths = Paths { source: source.clone(), work: work.clone(), profile: work.join("p"), logs: work.join("logs"), get_source: None };
         for t in &TITLES {
             for e in t.exes {
                 let config = write_recomp_config(&paths, t, e).unwrap();

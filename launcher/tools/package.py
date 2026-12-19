@@ -153,6 +153,18 @@ def sha256(path):
     return h.hexdigest()
 
 
+def build_env():
+    """The release build's environment: paths of the PC that builds it (the cargo registry,
+    this checkout, the user's home folder) are remapped, so none are left in the exe."""
+    env = dict(os.environ)
+    home = os.path.expanduser('~')
+    cargo_home = os.environ.get('CARGO_HOME') or os.path.join(home, '.cargo')
+    remaps = [(cargo_home, '/cargo'), (REPO, '/src'), (home, '/home')]
+    flags = ' '.join('--remap-path-prefix=%s=%s' % (src, dst) for src, dst in remaps)
+    env['RUSTFLAGS'] = (env.get('RUSTFLAGS', '') + ' ' + flags).strip()
+    return env
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--channel', choices=['stable', 'nightly'], default='nightly')
@@ -161,7 +173,7 @@ def main():
     args = ap.parse_args()
 
     if not args.no_build:
-        subprocess.run(['cargo', 'build', '--release', '--locked'], cwd=LAUNCHER, check=True)
+        subprocess.run(['cargo', 'build', '--release', '--locked'], cwd=LAUNCHER, check=True, env=build_env())
     exe = os.path.join(LAUNCHER, 'target', 'release', 'BKTrilogyLauncher.exe')
     root = os.path.abspath(args.out) if args.out else os.path.join(LAUNCHER, 'dist')
     dist = os.path.join(root, args.channel)

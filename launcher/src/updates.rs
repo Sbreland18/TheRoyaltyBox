@@ -58,6 +58,8 @@ fn hide(_: &mut Command) {}
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args);
+    // Never wait on a login prompt nobody sees (a private or missing repository fails instead).
+    cmd.env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never");
     hide(&mut cmd);
     let out = cmd.output().map_err(|e| format!("git could not be started ({e}); updates need Git for Windows"))?;
     if out.status.success() {
@@ -154,14 +156,42 @@ pub fn is_managed(root: &Path, source: &Path) -> bool {
     }
 }
 
-/// Clones the remote into `<data>\source` with its submodules. Returns git's output.
+/// Clones the remote into `<data>\source` with its submodules, at this launcher's release
+/// tag (see get_source_at). Returns git's output.
 pub fn get_source(root: &Path, remote: &str) -> Result<String, String> {
+    get_source_at(root, remote, Some(&own_tag()))
+}
+
+/// Whether `dir` holds the port's source (a clone that finished, or a developer's checkout).
+pub fn is_port_tree(dir: &Path) -> bool {
+    dir.join("tools").join("xex_unpack.py").is_file() && dir.join("launcher").join("Cargo.toml").is_file()
+}
+
+/// The release tag this launcher was made from (`v` + its version).
+pub fn own_tag() -> String {
+    format!("v{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Clones the remote into `<data>\source` with its submodules, at `tag` when the remote has
+/// it, else at Nightly's branch (launcher.ini `NightlyBranch`, default `main`). Never the
+/// remote's default branch, which need not be the port's current code. A folder left there by
+/// a clone that did not finish (no port tree in it yet) is cleared first; a finished clone is
+/// never replaced. Returns git's output.
+pub fn get_source_at(root: &Path, remote: &str, tag: Option<&str>) -> Result<String, String> {
     let dest = managed_source(root);
-    if dest.join(".git").exists() {
+    if is_port_tree(&dest) {
         return Err(format!("{} already exists", dest.display()));
     }
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest).map_err(|e| format!("{} could not be cleared: {e}", dest.display()))?;
+    }
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let tag = tag.filter(|t| git(root, &["ls-remote", "--tags", remote, &format!("refs/tags/{t}")]).is_ok_and(|out| !out.is_empty()));
+    let branch = crate::setup::read_setting(root, "NightlyBranch").unwrap_or_else(|| "main".into());
     let dest_text = dest.to_string_lossy().to_string();
-    let out = git(root, &["clone", "--recurse-submodules", "--shallow-submodules", remote, &dest_text])?;
+    // Full history of the port itself (small; Update's changelog needs it), shallow submodules.
+    let args = ["clone", "--recurse-submodules", "--shallow-submodules", "--branch", tag.unwrap_or(&branch), remote, dest_text.as_str()];
+    let out = git(root, &args)?;
     crate::setup::write_setting(root, "Source", &dest_text).map_err(|e| e.to_string())?;
     Ok(out)
 }
@@ -228,7 +258,10 @@ mod tests {
         git(&source, &["checkout", "--quiet", "--detach", "HEAD~2"]).unwrap();
         let c = check(&root, &source, Channel::Nightly).unwrap();
         println!("{c:?}");
-        assert_eq!(c.changelog.len(), 2);
+        // Two first-parent steps back; merges bring more commits than two.
+        let behind: usize = git(&source, &["rev-list", "--count", "HEAD..origin/main"]).unwrap().parse().unwrap();
+        assert!(behind >= 2);
+        assert_eq!(c.changelog.len(), behind);
         let stable = check(&root, &source, Channel::Stable).unwrap();
         println!("stable: {:?}", stable.target);
         let started = std::time::Instant::now();
@@ -306,6 +339,49 @@ mod tests {
         assert!(apply(&root, &source, "origin/main").is_err());
         assert!(apply(&root, &upstream, "v0.2.0").is_err());
         assert_eq!(fs::read_to_string(upstream.join("a.txt")).unwrap(), "fifth");
+    }
+
+    #[test]
+    fn first_source_is_cloned_at_the_release_tag() {
+        // A released launcher has no source tree beside it: its first build clones one at its
+        // own tag (pipeline step 1), or at the default branch when the remote lacks that tag.
+        let t = std::env::temp_dir().join("bk_launcher_first_source");
+        let _ = fs::remove_dir_all(&t);
+        let upstream = t.join("upstream");
+        fs::create_dir_all(&upstream).unwrap();
+        git(&upstream, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        fs::create_dir_all(upstream.join("tools")).unwrap();
+        fs::create_dir_all(upstream.join("launcher")).unwrap();
+        fs::write(upstream.join("tools").join("xex_unpack.py"), "").unwrap();
+        fs::write(upstream.join("launcher").join("Cargo.toml"), "").unwrap();
+        git(&upstream, &["add", "."]).unwrap();
+        commit(&upstream, "a.txt", "release");
+        git(&upstream, &["tag", "v9.9.9"]).unwrap();
+        commit(&upstream, "a.txt", "after the release");
+        // The remote's default branch is an old one (as on GitHub): never what is cloned.
+        git(&upstream, &["checkout", "--quiet", "-b", "old-default", "v9.9.9~0"]).unwrap();
+        commit(&upstream, "a.txt", "old default branch");
+        let path = upstream.to_string_lossy().replace('\\', "/");
+        let remote = if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") };
+
+        // A folder a cancelled clone left behind (a .git but no tree yet) is cleared, then
+        // cloned at the tag.
+        let root = t.join("data");
+        fs::create_dir_all(managed_source(&root).join(".git")).unwrap();
+        fs::create_dir_all(managed_source(&root).join("half")).unwrap();
+        get_source_at(&root, &remote, Some("v9.9.9")).unwrap();
+        let source = managed_source(&root);
+        assert_eq!(fs::read_to_string(source.join("a.txt")).unwrap(), "release");
+        assert!(!source.join("half").exists());
+        assert_eq!(crate::setup::read_setting(&root, "Source").as_deref(), Some(source.to_string_lossy().as_ref()));
+        // A real clone is never replaced.
+        assert!(get_source_at(&root, &remote, Some("v9.9.9")).is_err());
+
+        // No such tag on the remote: Nightly's branch (main), not the remote's default branch.
+        let root2 = t.join("data2");
+        get_source_at(&root2, &remote, Some("v0.0.0-none")).unwrap();
+        assert_eq!(fs::read_to_string(managed_source(&root2).join("a.txt")).unwrap(), "after the release");
+        assert_eq!(own_tag(), format!("v{}", env!("CARGO_PKG_VERSION")));
     }
 
     #[test]
