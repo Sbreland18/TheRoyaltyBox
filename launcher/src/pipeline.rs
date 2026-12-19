@@ -187,22 +187,41 @@ pub fn find_tools(source: &Path) -> Tools {
         Some(v) => {
             // `set` after vcvars64: the environment MSVC's tools need (cl, link, the Windows SDK).
             // raw_arg: cmd.exe needs the quotes as written, not escaped the C runtime's way.
-            let mut c = Command::new("cmd");
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                c.raw_arg(format!("/d /c \"call \"{}\" >nul && set\"", v.display()));
-            }
-            let out = c.output();
-            if let Ok(out) = out {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    if let Some((k, v)) = line.split_once('=') {
-                        tools.env.insert(k.to_string(), v.to_string());
+            // It now and then gives nothing when started from the launcher (about 1 run in 5,
+            // never by hand): tried up to 3 times, and the last exit code and stderr reported.
+            let mut why = String::new();
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                let mut c = Command::new("cmd");
+                c.stdin(Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                    c.raw_arg(format!("/d /c \"call \"{}\" >nul && set\"", v.display()));
+                }
+                match c.output() {
+                    Ok(out) => {
+                        for line in String::from_utf8_lossy(&out.stdout).lines() {
+                            if let Some((k, v)) = line.split_once('=') {
+                                tools.env.insert(k.to_string(), v.to_string());
+                            }
+                        }
+                        why = format!("exit {:?}, stderr: {}", out.status.code(), String::from_utf8_lossy(&out.stderr).trim());
                     }
+                    Err(e) => why = e.to_string(),
+                }
+                if !tools.env.is_empty() {
+                    if attempt > 0 {
+                        tools.warnings.push(format!("{} gave no environment {attempt} time(s) before it worked ({why})", v.display()));
+                    }
+                    break;
                 }
             }
             if tools.env.is_empty() {
-                tools.problems.push(format!("{} did not run", v.display()));
+                tools.problems.push(format!("{} did not run, 3 tries ({why})", v.display()));
             }
         }
         None => tools.problems.push(
@@ -237,6 +256,15 @@ fn compilers() -> [&'static str; 2] {
     if cfg!(windows) { ["-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl"] } else { ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"] }
 }
 
+/// One file of each submodule the build needs: their absence means the submodules are not
+/// checked out.
+const SUBMODULE_FILES: [&str; 5] =
+    ["tools/XenonRecomp/CMakeLists.txt", "tools/XenosRecomp/CMakeLists.txt", "runtime/thirdparty/SDL/CMakeLists.txt", "runtime/thirdparty/zlib/CMakeLists.txt", "runtime/thirdparty/imgui/imgui.h"];
+
+fn submodules_ready(source: &Path) -> bool {
+    SUBMODULE_FILES.iter().all(|f| source.join(f).is_file())
+}
+
 /// The checks every OS shares: CMake, Ninja, Python 3 and the source tree's submodules.
 fn check_common(source: &Path, tools: &mut Tools) {
     if tools.cmake.is_none() {
@@ -248,7 +276,7 @@ fn check_common(source: &Path, tools: &mut Tools) {
     if tools.python.is_none() {
         tools.problems.push("Python 3 was not found: it unpacks default.xex (tools/xex_unpack.py)".into());
     }
-    for sub in ["tools/XenonRecomp/CMakeLists.txt", "tools/XenosRecomp/CMakeLists.txt", "runtime/thirdparty/SDL/CMakeLists.txt", "runtime/thirdparty/zlib/CMakeLists.txt", "runtime/thirdparty/imgui/imgui.h"] {
+    for sub in SUBMODULE_FILES {
         if !source.join(sub).is_file() {
             tools.problems.push(format!("the source tree has no {sub}: its submodules are missing (git submodule update --init --recursive)"));
         }
@@ -501,24 +529,43 @@ pub fn build(paths: &Paths, copies: &[(&'static Title, Candidate)], report: &mut
 
     let mut tools = Tools::default();
     step!(0, 'preflight: {
-        if let Some((root, remote)) = paths.get_source.as_ref().filter(|_| !crate::updates::is_port_tree(&paths.source)) {
-            let tag = crate::updates::own_tag();
-            r.line(&format!("no source yet: cloning {remote} ({tag}) with its submodules into {}", paths.source.display()));
-            r.report.step(0, StepState::Running, "getting the source (first build only)");
-            match crate::updates::get_source_at(root, remote, Some(&tag)) {
-                Ok(out) => r.line(&out),
-                Err(e) => {
-                    r.line(&format!("the source could not be cloned: {e}"));
-                    break 'preflight Err(io::Error::other(format!(
-                        "the source could not be cloned (the first build needs Git and an internet connection): {e}"
-                    )));
+        if let Some((root, remote)) = &paths.get_source {
+            // The launcher's own clone: made on the first build, repaired when a clone stopped
+            // before its submodules, and its pinned SDKs topped up (only missing files download).
+            let unreachable = |e: &str| {
+                if e.contains("could not read Username") || e.contains("Repository not found") {
+                    " (GitHub refused a repository the source needs: it is private or gone)"
+                } else {
+                    " (the first build needs Git and an internet connection)"
+                }
+            };
+            if !crate::updates::is_port_tree(&paths.source) {
+                let tag = crate::updates::own_tag();
+                r.line(&format!("no source yet: cloning {remote} ({tag}) with its submodules into {}", paths.source.display()));
+                r.report.step(0, StepState::Running, "getting the source (first build only)");
+                match crate::updates::get_source_at(root, remote, Some(&tag)) {
+                    Ok(out) => r.line(&out),
+                    Err(e) => {
+                        r.line(&format!("the source could not be cloned: {e}"));
+                        break 'preflight Err(io::Error::other(format!("the source could not be cloned{}: {e}", unreachable(&e))));
+                    }
                 }
             }
-            r.report.step(0, StepState::Running, "fetching the pinned SDKs");
-            match crate::updates::fetch_sdks(&paths.source) {
-                Ok(out) => r.line(&out),
-                // The build reports each missing optional SDK itself (its STATUS lines).
-                Err(e) => r.line(&format!("warning: {e}")),
+            if crate::updates::is_port_tree(&paths.source) && !submodules_ready(&paths.source) {
+                r.line("the source's submodules are not all there: fetching them");
+                r.report.step(0, StepState::Running, "getting the source's submodules");
+                if let Err(e) = crate::updates::git(&paths.source, &["submodule", "update", "--init", "--recursive", "--depth", "1"]) {
+                    r.line(&format!("the submodules could not be fetched: {e}"));
+                    break 'preflight Err(io::Error::other(format!("the source's submodules could not be fetched{}: {e}", unreachable(&e))));
+                }
+            }
+            if crate::updates::is_port_tree(&paths.source) {
+                r.report.step(0, StepState::Running, "checking the pinned SDKs");
+                match crate::updates::fetch_sdks(&paths.source) {
+                    Ok(out) => r.line(&out),
+                    // The build reports each missing optional SDK itself (its STATUS lines).
+                    Err(e) => r.line(&format!("warning: {e}")),
+                }
             }
         }
         if !crate::updates::is_port_tree(&paths.source) {
