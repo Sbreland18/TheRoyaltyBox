@@ -261,8 +261,12 @@ fn compilers() -> [&'static str; 2] {
 const SUBMODULE_FILES: [&str; 5] =
     ["tools/XenonRecomp/CMakeLists.txt", "tools/XenosRecomp/CMakeLists.txt", "runtime/thirdparty/SDL/CMakeLists.txt", "runtime/thirdparty/zlib/CMakeLists.txt", "runtime/thirdparty/imgui/imgui.h"];
 
+/// Whether every submodule of the launcher's own clone, nested ones too, is checked out at
+/// the commit the source pins (git marks the others `-` not checked out, `+` another commit).
 fn submodules_ready(source: &Path) -> bool {
     SUBMODULE_FILES.iter().all(|f| source.join(f).is_file())
+        && crate::updates::git(source, &["submodule", "status", "--recursive"])
+            .is_ok_and(|status| !status.lines().any(|l| l.starts_with('-') || l.starts_with('+')))
 }
 
 /// The checks every OS shares: CMake, Ninja, Python 3 and the source tree's submodules.
@@ -554,9 +558,26 @@ pub fn build(paths: &Paths, copies: &[(&'static Title, Candidate)], report: &mut
             if crate::updates::is_port_tree(&paths.source) && !submodules_ready(&paths.source) {
                 r.line("the source's submodules are not all there: fetching them");
                 r.report.step(0, StepState::Running, "getting the source's submodules");
-                if let Err(e) = crate::updates::git(&paths.source, &["submodule", "update", "--init", "--recursive", "--depth", "1"]) {
+                // GitHub now and then times a fetch out (seen: 300 s, then 1 s on the next try).
+                let mut result = Ok(String::new());
+                for attempt in 0..3 {
+                    if attempt > 0 {
+                        r.line(&format!("retrying the submodules ({})", attempt + 1));
+                    }
+                    result = crate::updates::git(&paths.source, &["submodule", "update", "--init", "--recursive", "--depth", "1"]);
+                    if submodules_ready(&paths.source) || result.as_ref().is_err_and(|e| !unreachable(e).contains("internet")) {
+                        break;
+                    }
+                }
+                if let Err(e) = result {
                     r.line(&format!("the submodules could not be fetched: {e}"));
                     break 'preflight Err(io::Error::other(format!("the source's submodules could not be fetched{}: {e}", unreachable(&e))));
+                }
+                if !submodules_ready(&paths.source) {
+                    break 'preflight Err(io::Error::other(format!(
+                        "{}: some of its submodules are missing after 3 tries (git submodule status --recursive shows them); press Build again",
+                        paths.source.display()
+                    )));
                 }
             }
             if crate::updates::is_port_tree(&paths.source) {
