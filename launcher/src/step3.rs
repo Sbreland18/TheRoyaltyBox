@@ -14,18 +14,17 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// The source tree: launcher.ini `Source`, else the checkout this launcher was built from
-/// (a developer's build), else the launcher's own clone in `<data>\source`, which the first
-/// build makes (pipeline step 1) when it is not there yet.
+/// The source tree: launcher.ini `Source`, else a checkout the running launcher sits in (a
+/// developer's `launcher/target/release/`), else the launcher's own clone in `<data>\source`,
+/// which the first build makes (pipeline step 1) when it is not there yet. No path of the PC
+/// that compiled the launcher is used.
 pub fn source_tree(root: &Path) -> PathBuf {
     if let Some(source) = setup::read_setting(root, "Source") {
         return PathBuf::from(source);
     }
-    let built_from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    if built_from.join("tools").join("xex_unpack.py").is_file() {
-        if let Ok(p) = built_from.canonicalize() {
-            return plain_path(p);
-        }
+    let exe = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok());
+    if let Some(checkout) = exe.as_deref().and_then(|e| e.ancestors().skip(1).find(|d| crate::updates::is_port_tree(d))) {
+        return plain_path(checkout.to_path_buf());
     }
     crate::updates::managed_source(root)
 }

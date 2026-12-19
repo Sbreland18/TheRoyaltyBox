@@ -501,7 +501,7 @@ pub fn build(paths: &Paths, copies: &[(&'static Title, Candidate)], report: &mut
 
     let mut tools = Tools::default();
     step!(0, 'preflight: {
-        if let Some((root, remote)) = paths.get_source.as_ref().filter(|_| !paths.xex_unpack().is_file()) {
+        if let Some((root, remote)) = paths.get_source.as_ref().filter(|_| !crate::updates::is_port_tree(&paths.source)) {
             let tag = crate::updates::own_tag();
             r.line(&format!("no source yet: cloning {remote} ({tag}) with its submodules into {}", paths.source.display()));
             r.report.step(0, StepState::Running, "getting the source (first build only)");
@@ -520,6 +520,14 @@ pub fn build(paths: &Paths, copies: &[(&'static Title, Candidate)], report: &mut
                 // The build reports each missing optional SDK itself (its STATUS lines).
                 Err(e) => r.line(&format!("warning: {e}")),
             }
+        }
+        if !crate::updates::is_port_tree(&paths.source) {
+            // One clear reason, not a list of every file a missing tree lacks.
+            break 'preflight Err(io::Error::other(format!(
+                "{} is not the port's source tree: set launcher.ini Source to a checkout of {} (with its submodules), or remove that line so the build clones one",
+                paths.source.display(),
+                crate::updates::DEFAULT_REMOTE
+            )));
         }
         tools = find_tools(&paths.source);
         for w in &tools.warnings {
@@ -773,6 +781,8 @@ mod tests {
         fs::create_dir_all(upstream.join("tools")).unwrap();
         git(&upstream, &["init", "--quiet", "--initial-branch=main"]).unwrap();
         fs::write(upstream.join("tools").join("xex_unpack.py"), "").unwrap();
+        fs::create_dir_all(upstream.join("launcher")).unwrap();
+        fs::write(upstream.join("launcher").join("Cargo.toml"), "").unwrap();
         git(&upstream, &["add", "."]).unwrap();
         git(&upstream, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "tree"]).unwrap();
         let path = upstream.to_string_lossy().replace('\\', "/");
@@ -799,6 +809,14 @@ mod tests {
         assert!(why.contains("submodules are missing") && why.contains(&source.display().to_string()), "{why}");
         assert!(!why.contains("xex_unpack.py"), "{why}");
         assert_eq!(crate::setup::read_setting(&root, "Source").as_deref(), Some(source.to_string_lossy().as_ref()));
+
+        // A Source the player set that is not the port's tree: one reason, nothing cloned.
+        let elsewhere = t.join("not-a-tree");
+        let paths = Paths { source: elsewhere.clone(), get_source: None, ..paths };
+        let copy = Candidate { kind: crate::evidence::Kind::Folder, path: t.join("copy"), size: 0, title: Some(&TITLES[2]) };
+        let (_, why) = build(&paths, &[(&TITLES[2], copy)], &mut lines, Arc::default(), Arc::default()).unwrap_err();
+        assert!(why.contains("is not the port's source tree") && !why.contains("submodules are missing"), "{why}");
+        assert!(!elsewhere.exists());
     }
 
     #[test]

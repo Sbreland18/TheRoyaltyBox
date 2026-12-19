@@ -58,6 +58,8 @@ fn hide(_: &mut Command) {}
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args);
+    // Never wait on a login prompt nobody sees (a private or missing repository fails instead).
+    cmd.env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never");
     hide(&mut cmd);
     let out = cmd.output().map_err(|e| format!("git could not be started ({e}); updates need Git for Windows"))?;
     if out.status.success() {
@@ -160,6 +162,11 @@ pub fn get_source(root: &Path, remote: &str) -> Result<String, String> {
     get_source_at(root, remote, Some(&own_tag()))
 }
 
+/// Whether `dir` holds the port's source (a clone that finished, or a developer's checkout).
+pub fn is_port_tree(dir: &Path) -> bool {
+    dir.join("tools").join("xex_unpack.py").is_file() && dir.join("launcher").join("Cargo.toml").is_file()
+}
+
 /// The release tag this launcher was made from (`v` + its version).
 pub fn own_tag() -> String {
     format!("v{}", env!("CARGO_PKG_VERSION"))
@@ -168,11 +175,11 @@ pub fn own_tag() -> String {
 /// Clones the remote into `<data>\source` with its submodules, at `tag` when the remote has
 /// it, else at Nightly's branch (launcher.ini `NightlyBranch`, default `main`). Never the
 /// remote's default branch, which need not be the port's current code. A folder left there by
-/// a clone that did not finish (no `.git`) is cleared first; a real clone is never replaced.
-/// Returns git's output.
+/// a clone that did not finish (no port tree in it yet) is cleared first; a finished clone is
+/// never replaced. Returns git's output.
 pub fn get_source_at(root: &Path, remote: &str, tag: Option<&str>) -> Result<String, String> {
     let dest = managed_source(root);
-    if dest.join(".git").exists() {
+    if is_port_tree(&dest) {
         return Err(format!("{} already exists", dest.display()));
     }
     if dest.exists() {
@@ -343,6 +350,11 @@ mod tests {
         let upstream = t.join("upstream");
         fs::create_dir_all(&upstream).unwrap();
         git(&upstream, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        fs::create_dir_all(upstream.join("tools")).unwrap();
+        fs::create_dir_all(upstream.join("launcher")).unwrap();
+        fs::write(upstream.join("tools").join("xex_unpack.py"), "").unwrap();
+        fs::write(upstream.join("launcher").join("Cargo.toml"), "").unwrap();
+        git(&upstream, &["add", "."]).unwrap();
         commit(&upstream, "a.txt", "release");
         git(&upstream, &["tag", "v9.9.9"]).unwrap();
         commit(&upstream, "a.txt", "after the release");
@@ -352,8 +364,10 @@ mod tests {
         let path = upstream.to_string_lossy().replace('\\', "/");
         let remote = if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") };
 
-        // A folder a cancelled clone left behind (no .git) is cleared, then cloned at the tag.
+        // A folder a cancelled clone left behind (a .git but no tree yet) is cleared, then
+        // cloned at the tag.
         let root = t.join("data");
+        fs::create_dir_all(managed_source(&root).join(".git")).unwrap();
         fs::create_dir_all(managed_source(&root).join("half")).unwrap();
         get_source_at(&root, &remote, Some("v9.9.9")).unwrap();
         let source = managed_source(&root);
