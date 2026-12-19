@@ -79,6 +79,10 @@ pub struct Paths {
     /// The profile whose folders the games use: `<profile>\<title>\config`, `...\saves`.
     pub profile: PathBuf,
     pub logs: PathBuf,
+    /// When `source` is the launcher's own clone: its data root and remote, so a build that
+    /// finds no source there clones it first (at this launcher's release tag) and fetches the
+    /// pinned SDKs. None for a source tree the player chose.
+    pub get_source: Option<(PathBuf, String)>,
 }
 
 impl Paths {
@@ -495,8 +499,29 @@ pub fn build(paths: &Paths, copies: &[(&'static Title, Candidate)], report: &mut
         }};
     }
 
-    let mut tools = find_tools(&paths.source);
-    step!(0, {
+    let mut tools = Tools::default();
+    step!(0, 'preflight: {
+        if let Some((root, remote)) = paths.get_source.as_ref().filter(|_| !paths.xex_unpack().is_file()) {
+            let tag = crate::updates::own_tag();
+            r.line(&format!("no source yet: cloning {remote} ({tag}) with its submodules into {}", paths.source.display()));
+            r.report.step(0, StepState::Running, "getting the source (first build only)");
+            match crate::updates::get_source_at(root, remote, Some(&tag)) {
+                Ok(out) => r.line(&out),
+                Err(e) => {
+                    r.line(&format!("the source could not be cloned: {e}"));
+                    break 'preflight Err(io::Error::other(format!(
+                        "the source could not be cloned (the first build needs Git and an internet connection): {e}"
+                    )));
+                }
+            }
+            r.report.step(0, StepState::Running, "fetching the pinned SDKs");
+            match crate::updates::fetch_sdks(&paths.source) {
+                Ok(out) => r.line(&out),
+                // The build reports each missing optional SDK itself (its STATUS lines).
+                Err(e) => r.line(&format!("warning: {e}")),
+            }
+        }
+        tools = find_tools(&paths.source);
         for w in &tools.warnings {
             r.line(&format!("warning: {w}"));
         }
@@ -738,12 +763,51 @@ mod tests {
     }
 
     #[test]
+    fn first_build_without_a_source_tree_clones_it() {
+        // A released launcher (no source tree where it was compiled): step 1 clones the
+        // launcher's own source first, so pre-flight checks a real tree, not an empty path.
+        use crate::updates::git;
+        let t = std::env::temp_dir().join("bk_launcher_first_build");
+        let _ = fs::remove_dir_all(&t);
+        let upstream = t.join("upstream");
+        fs::create_dir_all(upstream.join("tools")).unwrap();
+        git(&upstream, &["init", "--quiet", "--initial-branch=main"]).unwrap();
+        fs::write(upstream.join("tools").join("xex_unpack.py"), "").unwrap();
+        git(&upstream, &["add", "."]).unwrap();
+        git(&upstream, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "tree"]).unwrap();
+        let path = upstream.to_string_lossy().replace('\\', "/");
+        let remote = if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") };
+
+        let root = t.join("data");
+        let source = crate::updates::managed_source(&root);
+        let paths = Paths { source: source.clone(), work: root.join("builds").join("current"), profile: root.join("p"), logs: root.join("logs"), get_source: Some((root.clone(), remote)) };
+        let copy = Candidate { kind: crate::evidence::Kind::Folder, path: t.join("copy"), size: 0, title: Some(&TITLES[2]) };
+        struct Lines(Vec<String>);
+        impl Report for Lines {
+            fn step(&mut self, _: usize, _: StepState, _: &str) {}
+            fn progress(&mut self, _: usize, _: f32) {}
+            fn line(&mut self, text: &str) {
+                self.0.push(text.to_string());
+            }
+        }
+        let mut lines = Lines(Vec::new());
+        let (step, why) = build(&paths, &[(&TITLES[2], copy)], &mut lines, Arc::default(), Arc::default()).unwrap_err();
+        assert_eq!(step, 0);
+        assert!(source.join("tools").join("xex_unpack.py").is_file(), "cloned");
+        assert!(lines.0.iter().any(|l| l.starts_with("no source yet: cloning")), "{:?}", lines.0);
+        // The test tree has no submodules or game configs: pre-flight now names those, in the clone.
+        assert!(why.contains("submodules are missing") && why.contains(&source.display().to_string()), "{why}");
+        assert!(!why.contains("xex_unpack.py"), "{why}");
+        assert_eq!(crate::setup::read_setting(&root, "Source").as_deref(), Some(source.to_string_lossy().as_ref()));
+    }
+
+    #[test]
     fn recomp_configs_point_inside_the_build_folder() {
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         let work = std::env::temp_dir().join("bk_launcher_pipeline_config");
         let _ = fs::remove_dir_all(&work);
         fs::create_dir_all(&work).unwrap();
-        let paths = Paths { source: source.clone(), work: work.clone(), profile: work.join("p"), logs: work.join("logs") };
+        let paths = Paths { source: source.clone(), work: work.clone(), profile: work.join("p"), logs: work.join("logs"), get_source: None };
         for t in &TITLES {
             for e in t.exes {
                 let config = write_recomp_config(&paths, t, e).unwrap();

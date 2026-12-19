@@ -14,11 +14,20 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// The source tree: launcher.ini `Source`, else the checkout this launcher was built from.
+/// The source tree: launcher.ini `Source`, else the checkout this launcher was built from
+/// (a developer's build), else the launcher's own clone in `<data>\source`, which the first
+/// build makes (pipeline step 1) when it is not there yet.
 pub fn source_tree(root: &Path) -> PathBuf {
-    setup::read_setting(root, "Source")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| plain_path(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap_or_default()))
+    if let Some(source) = setup::read_setting(root, "Source") {
+        return PathBuf::from(source);
+    }
+    let built_from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    if built_from.join("tools").join("xex_unpack.py").is_file() {
+        if let Ok(p) = built_from.canonicalize() {
+            return plain_path(p);
+        }
+    }
+    crate::updates::managed_source(root)
 }
 
 /// canonicalize() gives `\\?\C:\...` paths, which compilers' include searches do not take.
@@ -31,7 +40,11 @@ fn plain_path(p: PathBuf) -> PathBuf {
 
 pub fn paths(root: &Path) -> Paths {
     let profile = setup::active_profile(root);
-    Paths { source: source_tree(root), work: root.join("builds").join("current"), profile: setup::profile_dir(root, &profile), logs: root.join("logs") }
+    let source = source_tree(root);
+    // The launcher's own clone is made by the build when it is missing (a released launcher's
+    // first build); any other source tree is the player's and is never fetched into.
+    let get_source = (source == crate::updates::managed_source(root)).then(|| (root.to_path_buf(), crate::updates::remote(root)));
+    Paths { source, work: root.join("builds").join("current"), profile: setup::profile_dir(root, &profile), logs: root.join("logs"), get_source }
 }
 
 /// A title's verified copy remembered in launcher.ini (Add Discs writes it), if it is still
